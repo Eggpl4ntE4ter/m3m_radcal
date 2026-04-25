@@ -1,0 +1,23 @@
+# DJI Mavic 3M multispectral band reference. Read-only — do not edit.
+# Source: DJI Mavic 3M product specs and Image Processing Guide.
+bands:
+  Green:
+    sensor_index: 1
+    center_wavelength_nm: 560
+    bandwidth_fwhm_nm: 16
+    filename_token: "MS_G"
+  Red:
+    sensor_index: 2
+    center_wavelength_nm: 650
+    bandwidth_fwhm_nm: 16
+    filename_token: "MS_R"
+  RedEdge:
+    sensor_index: 3
+    center_wavelength_nm: 730
+    bandwidth_fwhm_nm: 16
+    filename_token: "MS_RE"
+  NIR:
+    sensor_index: 4
+    center_wavelength_nm: 860
+    bandwidth_fwhm_nm: 26
+    filename_token: "MS_NIR"

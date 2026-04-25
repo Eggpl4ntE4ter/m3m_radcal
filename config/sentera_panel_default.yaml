@@ -1,0 +1,20 @@
+# Sentera Calibrated Reflectance Panel
+# Copy this file, edit with values from YOUR panel's calibration certificate,
+# and pass to m3m-radcal via --panel-config.
+panel_serial: "REPLACE_WITH_YOUR_SERIAL"
+calibration_date: "YYYY-MM-DD"
+manufacturer: "Sentera"
+model: "Calibrated Reflectance Panel"
+
+# Per-band reflectance values from the certificate.
+# Sentera certificates typically give values in 5 or 10 nm increments;
+# use the value closest to the M3M band center, OR integrate over the band's FWHM.
+# M3M band centers: Green=560, Red=650, RedEdge=730, NIR=860 nm.
+reflectance:
+  Green: 0.485     # at 560 nm — REPLACE WITH YOUR CERTIFICATE'S VALUE
+  Red: 0.485       # at 650 nm
+  RedEdge: 0.485   # at 730 nm
+  NIR: 0.485       # at 860 nm
+
+# Panel age warning: tool warns if calibration_date is older than this many years.
+max_age_years: 2
