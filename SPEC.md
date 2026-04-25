@@ -1,0 +1,749 @@
+# M3M Radiometric Calibration Tool — Specification
+
+A Python CLI tool that converts raw DJI Mavic 3M multispectral images (`.TIF`) into surface reflectance GeoTIFFs ready for orthomosaic processing in WebODM. Calibration uses DJI's documented per-image correction model combined with a Sentera Calibrated Reflectance Panel for absolute reflectance scaling.
+
+This document is the build spec. Hand it to Claude Code along with `CLAUDE.md`, and Claude Code builds it module by module against your real flight data.
+
+---
+
+## 1. Background and rationale
+
+The DJI Mavic 3M's multispectral camera produces 16-bit single-band TIFFs (one each for Green 560, Red 650, Red Edge 730, NIR 860). DJI's official `Mavic 3M Image Processing Guide` (2023) documents the per-image correction math, and the XMP metadata embedded in every TIFF carries all the per-image parameters needed (exposure, gain, black level, vignetting polynomial, DLS2 irradiance).
+
+**However, two important facts shape this tool's design:**
+
+1. **The M3M produces *relative* radiance, not absolute reflectance.** DJI's processing guide gives you everything you need to compute a per-pixel value proportional to band reflectance (Eq. 4–6 in the guide), but the absolute scaling factor (called `ρ_NIR` in the guide) is not provided per camera and cannot be derived from metadata alone. Without a calibrated reflectance panel, you can only compute correct *band ratios* (NDVI, NDRE, etc.) — not correct *absolute reflectance*.
+2. **The community consensus (ODM forum, Pix4D community) confirms this.** Users report 1–3% reflectance over vegetation when running M3M images through DLS-only calibration, an order of magnitude too low. The fix is a panel-based correction factor applied after DJI's per-image math.
+
+**This tool's job is therefore to:**
+- Apply DJI's documented per-image corrections (vignetting, black level, exposure, gain, DLS2 irradiance) to produce relative reflectance values.
+- Anchor those relative values to absolute reflectance using a Sentera panel captured before and after each flight, with linear time-interpolation between the two captures.
+- Output 32-bit float GeoTIFFs preserving all metadata needed by WebODM for downstream orthomosaic processing.
+
+The output is *per-image calibrated TIFFs*, not a calibrated orthomosaic. WebODM consumes these files directly with `radiometric-calibration: none` (since calibration is already applied).
+
+---
+
+## 2. References (authoritative sources)
+
+These are the references Claude Code should consult when implementing or verifying behavior:
+
+- **DJI Mavic 3M Image Processing Guide** (PDF, v1.0 2023.08): https://dl.djicdn.com/downloads/DJI_Mavic_3_Enterprise/20230829/Mavic_3M_Image_Processing_Guide_EN.pdf — primary source for vignetting (Eq. 7–8), per-band radiance (Eq. 9), and the NDVI formula. Every formula in `calibration.py` should cite the equation number from this guide.
+- **DJI Mavic 3M product specs**: https://ag.dji.com/mavic-3-m/specs — sensor dimensions (2592×1944, 16-bit), band wavelengths, FOV (73.91°), focal length (25 mm equiv.).
+- **OpenDroneMap `multispectral.py`**: https://github.com/OpenDroneMap/ODM/blob/master/opendm/multispectral.py — reference implementation of `dn_to_reflectance()` for DJI sensors. Cross-check against this for the vignetting and DLS sign conventions.
+- **OpenDroneMap forum thread on M3M low-reflectance issue**: https://community.opendronemap.org/t/radiometric-calibration-seems-wrong-for-the-dji-mavic-3m/22693 — confirms the relative-vs-absolute issue and the panel-correction approach.
+- **Sentera Calibrated Reflectance Panel calibration certificate** — user-provided, contains per-band reflectance values for the specific panel serial.
+
+---
+
+## 3. Calibration math
+
+This is the full math the tool implements. Every term is sourced from the DJI guide unless noted otherwise.
+
+### 3.1 Step 1 — Black level subtraction and normalization
+
+For each pixel of raw 16-bit DN value `I_raw`:
+
+```
+I_normalized = (I_raw - BlackLevel) / 2^BitsPerSample
+```
+
+Where `BlackLevel` is from XMP `drone-dji:BlackLevel` (typically 3200) and `BitsPerSample` is from EXIF `IFD0:BitsPerSample` (typically 16, so divisor is 65536).
+
+Pixels where `I_raw < BlackLevel` should be clamped to 0, not allowed to go negative.
+
+### 3.2 Step 2 — Vignetting correction (DJI Eq. 7–8)
+
+For each pixel `(x, y)`:
+
+```
+r = sqrt((x - CenterX)^2 + (y - CenterY)^2)
+
+V(r) = k[5]·r^6 + k[4]·r^5 + k[3]·r^4 + k[2]·r^3 + k[1]·r^2 + k[0]·r + 1.0
+
+I_devignetted = I_normalized × V(r)
+```
+
+Where:
+- `CenterX, CenterY` come from XMP `drone-dji:CalibratedOpticalCenterX/Y` (e.g. 1296.0, 972.0). **Note: in real metadata, these may also appear in XMP-Camera as `VignettingCenter` — confirm both fields agree before using either, and prefer the `drone-dji` namespace for consistency with DJI's guide.**
+- `k[0]` through `k[5]` are the six coefficients in XMP `drone-dji:VignettingData`, comma-separated. **Order is `k[0], k[1], k[2], k[3], k[4], k[5]`** per the DJI guide. Equivalent field in XMP-Camera namespace is `VignettingPolynomial`.
+- The polynomial is in `r` (not `r^2`) — this is unusual; double-check by visualizing a corrected image and confirming the corner darkening is removed without overshoot.
+
+**Important sanity check for Claude Code:** after implementing, run on a real image and confirm:
+1. The center pixel correction factor is ≈1.0 (V(r=0) = k[0]·0 + ... + 1.0 = 1.0).
+2. The corners of the image become brighter, not darker, and the brightness gradient flattens.
+3. The corrected image has no abrupt transitions or rings, which would indicate sign or order errors.
+
+### 3.3 Step 3 — Exposure and gain normalization (DJI Eq. 9)
+
+```
+I_radiance = I_devignetted / (SensorGain × ExposureTime / 1e6)
+```
+
+Where:
+- `SensorGain` from XMP `drone-dji:SensorGain` (e.g. 1.310). Note: this is the analog gain, not ISO, despite EXIF also containing an ISO value.
+- `ExposureTime` from XMP `drone-dji:ExposureTime` in **microseconds** (e.g. 1953 = 1.953 ms). The `1e6` divisor converts to seconds. Do NOT use the EXIF `ExposureTime` field which is in seconds — use the XMP value.
+
+The result `I_radiance` is proportional to spectral radiance, in the M3M's internal units.
+
+### 3.4 Step 4 — Sensor calibration parameter (DJI Eq. 4 / Sensor Gain Adjustment)
+
+DJI calibrates each band's sensor against the standard NIR module. The per-band correction factor is:
+
+```
+I_camera = I_radiance × pCam
+```
+
+Where `pCam` is from XMP `drone-dji:SensorGainAdjustment` (e.g. 0.809563 for NIR). This is `pCam_NIR`, `pCam_Red`, etc. depending on which band's TIFF you're processing.
+
+### 3.5 Step 5 — DLS2 irradiance normalization (DJI Eq. 4)
+
+The DLS2 sun sensor's irradiance value (already calibrated by DJI for sensor-to-DLS2 sensitivity) is in XMP `drone-dji:Irradiance` (e.g. 10481.659). DJI's guide saves this as the product `X_LS × pLS_X`, so we use it directly:
+
+```
+I_relative_reflectance = I_camera / Irradiance
+```
+
+This produces a value proportional to band reflectance — DJI's `X_camera × pCam_X / (X_LS × pLS_X)` term in Eq. 4. **It is missing only the absolute scaling factor `ρ_X`**, which we obtain from the panel.
+
+**DLS2 attitude check:** the DLS2 has a cosine response. Severe banking (large `SunSensorRoll` or `SunSensorPitch`) makes the irradiance reading unreliable. Flag images where `|Roll| > 15°` OR `|Pitch - 90°| > 15°` (gimbal nominal pitch is -90°) as suspect, but do not exclude them by default — the calibration mode chosen by the user determines what to do.
+
+### 3.6 Step 6 — Panel-based absolute scaling
+
+For each panel capture (one before flight, one after), the user (or an interactive ROI tool) selects a polygon over the panel surface in the panel image. The tool then:
+
+1. Runs Steps 1–5 above on the panel image.
+2. Computes the mean `I_relative_reflectance` over the ROI pixels (with outlier rejection — drop pixels outside ±2σ to remove specular hotspots and dust).
+3. Computes the panel scaling factor:
+
+```
+ρ_band = R_panel_band / mean(I_relative_reflectance_panel)
+```
+
+Where `R_panel_band` is the Sentera certificate's reflectance value for that band (e.g. 0.485 for NIR — actual value comes from the panel's certificate file).
+
+For two panel captures (pre-flight and post-flight), compute `ρ_pre` and `ρ_post` separately. Then for each flight image at time `t`, linearly interpolate:
+
+```
+ρ(t) = ρ_pre + (ρ_post - ρ_pre) × (t - t_pre) / (t_post - t_pre)
+```
+
+Where times come from XMP `drone-dji:UTCAtExposure` (microsecond precision).
+
+The final calibrated reflectance is:
+
+```
+R(x, y) = I_relative_reflectance(x, y) × ρ(t)
+```
+
+### 3.7 Three calibration modes (user-selectable)
+
+| Mode | Math | When to use |
+|---|---|---|
+| `panel-only` | Skip Step 5 (DLS2). Use exposure-normalized values directly. ρ comes from panel ELM. | Clear stable days, when you don't trust DLS2 |
+| `dls-only` | Apply Steps 1–5 with no panel correction. Output is in M3M relative units (NOT absolute reflectance). | Vegetation index calculations only (NDVI, NDRE) where absolute scaling cancels out |
+| `hybrid` (default) | Full Steps 1–6. Panel anchors absolute scale, DLS2 corrects within-flight irradiance variability. | Most flights, especially research-grade work |
+
+The mode is set via CLI flag `--mode {panel-only,dls-only,hybrid}`.
+
+---
+
+## 4. Project structure
+
+```
+m3m_radcal/
+├── pyproject.toml
+├── README.md
+├── CLAUDE.md                           # project conventions for Claude Code
+├── SPEC.md                             # this document
+├── config/
+│   ├── sentera_panel_default.yaml      # template — user copies and edits
+│   └── m3m_bands.yaml                  # band metadata (read-only reference)
+├── src/m3m_radcal/
+│   ├── __init__.py
+│   ├── metadata.py                     # XMP/EXIF parsing → ImageMetadata dataclass
+│   ├── vignette.py                     # vignetting correction (DJI Eq. 7–8)
+│   ├── exposure.py                     # black level, exposure, gain (DJI Eq. 9)
+│   ├── irradiance.py                   # DLS2 normalization (DJI Eq. 4)
+│   ├── panel.py                        # panel ROI extraction, ρ computation
+│   ├── calibration.py                  # orchestrator: ties steps together per mode
+│   ├── interpolation.py                # time-based ρ interpolation
+│   ├── io_geotiff.py                   # reading raw TIFF, writing calibrated TIFF
+│   ├── qa.py                           # per-image diagnostics, QA report
+│   └── cli.py                          # Typer-based CLI entry point
+├── tests/
+│   ├── conftest.py                     # fixtures including paths to sample data
+│   ├── test_metadata.py
+│   ├── test_vignette.py
+│   ├── test_exposure.py
+│   ├── test_irradiance.py
+│   ├── test_panel.py
+│   ├── test_calibration.py
+│   └── data/                           # small sample images for unit tests
+└── docs/
+    └── workflow.md                     # end-user workflow doc
+```
+
+---
+
+## 5. Module specifications
+
+### 5.1 `metadata.py`
+
+Parses XMP and EXIF metadata from a single M3M multispectral TIFF and returns a typed dataclass.
+
+**Public API:**
+
+```python
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+@dataclass(frozen=True)
+class M3MImageMetadata:
+    # Identity
+    file_path: Path
+    capture_uuid: str           # XMP drone-dji:CaptureUUID — links bands across one trigger
+    band_name: str              # "Green" | "Red" | "RedEdge" | "NIR"
+    sensor_index: int           # 1=G, 2=R, 3=RE, 4=NIR
+    central_wavelength_nm: int  # 560 | 650 | 730 | 860
+    bandwidth_fwhm_nm: int      # 16 | 16 | 16 | 26
+
+    # Timing
+    utc_at_exposure: datetime   # microsecond precision, from drone-dji:UTCAtExposure
+
+    # Geolocation
+    gps_lat: float
+    gps_lon: float
+    gps_altitude_m: float       # absolute altitude
+    relative_altitude_m: float  # above takeoff
+    rtk_flag: int               # 0/16/32-49/50
+
+    # Attitude (NED, ZYX)
+    gimbal_roll: float
+    gimbal_pitch: float
+    gimbal_yaw: float
+    flight_roll: float
+    flight_pitch: float
+    flight_yaw: float
+
+    # Radiometric parameters (REQUIRED for calibration)
+    bits_per_sample: int        # 16
+    black_level: int            # 3200
+    sensor_gain: float          # SensorGain
+    sensor_gain_adjustment: float  # SensorGainAdjustment (= pCam)
+    exposure_time_us: int       # microseconds
+    irradiance: float           # DLS2 compensated value
+    sun_sensor_yaw: float
+    sun_sensor_pitch: float
+    sun_sensor_roll: float
+
+    # Vignetting
+    vignetting_center_x: float
+    vignetting_center_y: float
+    vignetting_coefficients: tuple[float, ...]  # length 6, k[0]..k[5]
+
+    # Lens distortion (used downstream by WebODM, not this tool)
+    calibrated_focal_length_px: float
+    dewarp_data: str            # raw string, not parsed here
+
+    # Image dimensions
+    width: int
+    height: int
+
+
+def read_metadata(path: Path) -> M3MImageMetadata:
+    """Parse XMP and EXIF from an M3M multispectral TIFF.
+
+    Raises FileNotFoundError if the file doesn't exist.
+    Raises MetadataError if any required field is missing or malformed.
+    Verifies that drone-dji:DroneModel == "M3M" — raises if not.
+    """
+```
+
+**Implementation notes:**
+- Use `pyexiftool` (wraps the `exiftool` perl binary). It's the only Python lib that reliably parses DJI's XMP namespaces.
+- Add a `requirements-dev.txt` step to install `exiftool` if not present (system package on Linux/Mac, bundled binary on Windows).
+- Cache parsed metadata to avoid spawning exiftool processes for every image — for a 1000-image flight this matters a lot. Use `pyexiftool.ExifToolHelper` in batch mode.
+
+**Tests:**
+- Verify all fields parse correctly from the sample NIR TIFF in `tests/data/`.
+- Verify a `MetadataError` is raised for a non-DJI TIFF.
+- Verify `vignetting_coefficients` is exactly length 6 and floats.
+
+### 5.2 `vignette.py`
+
+Implements DJI Eq. 7–8.
+
+**Public API:**
+
+```python
+import numpy as np
+from m3m_radcal.metadata import M3MImageMetadata
+
+def compute_vignetting_correction(metadata: M3MImageMetadata) -> np.ndarray:
+    """Return a (height, width) float32 array of correction factors.
+
+    Multiply this elementwise against the normalized image to apply correction.
+    The center pixel's factor is exactly 1.0; corners have factors > 1.0.
+    """
+
+def apply_vignetting(image: np.ndarray, metadata: M3MImageMetadata) -> np.ndarray:
+    """Apply vignetting correction to a normalized image.
+
+    Equivalent to: image * compute_vignetting_correction(metadata)
+    """
+```
+
+**Implementation notes:**
+- Pre-compute the correction matrix once per unique `(width, height, center_x, center_y, coefficients)` tuple — vectorize with `np.meshgrid`.
+- The polynomial is in `r` (pixel distance), not `r/r_max` normalized. Verify on real data.
+- Cache by metadata hash if processing many images from the same camera.
+
+**Tests:**
+- Center pixel correction factor == 1.0 ± 1e-6.
+- Correction factor at known corner is > 1.0.
+- Correction matrix is symmetric about (CenterX, CenterY).
+- Visual smoke test: load a sample image, apply correction, verify corners brightened.
+
+### 5.3 `exposure.py`
+
+Implements black level subtraction, normalization, and exposure/gain normalization (DJI Eq. 9).
+
+**Public API:**
+
+```python
+def normalize_to_radiance(
+    raw_image: np.ndarray,
+    metadata: M3MImageMetadata,
+) -> np.ndarray:
+    """Apply black level, normalization, and exposure/gain corrections.
+
+    Returns float32 array proportional to spectral radiance (DJI Eq. 9 result).
+    Pixels below black level are clamped to 0.
+    """
+```
+
+**Tests:**
+- Clamping: input pixels at `BlackLevel - 100` produce output 0.
+- Linearity: doubling input DN above black level doubles output radiance.
+- Scale: output mean for typical NIR image is in the expected range (0.0001–0.01 in M3M relative units).
+
+### 5.4 `irradiance.py`
+
+Implements DLS2 irradiance normalization (DJI Eq. 4 last step).
+
+**Public API:**
+
+```python
+def normalize_by_irradiance(
+    radiance_image: np.ndarray,
+    metadata: M3MImageMetadata,
+) -> np.ndarray:
+    """Divide radiance by DLS2 irradiance and apply SensorGainAdjustment.
+
+    Returns float32 array of relative reflectance (still missing absolute ρ).
+    """
+
+def is_attitude_suspect(metadata: M3MImageMetadata, threshold_deg: float = 15.0) -> bool:
+    """Return True if aircraft attitude during DLS2 reading is severe enough
+    to make the irradiance value unreliable.
+
+    Checks |sun_sensor_roll| and |sun_sensor_pitch + 90| against threshold.
+    (Nominal nadir gimbal is pitch=-90, but sun sensor is on top of aircraft,
+    so check aircraft pitch, not gimbal pitch.)
+    """
+```
+
+### 5.5 `panel.py`
+
+Handles panel image ROI extraction and ρ computation.
+
+**Public API:**
+
+```python
+@dataclass(frozen=True)
+class PanelCertificate:
+    """Sentera (or other) panel reflectance values per band."""
+    panel_serial: str
+    calibration_date: str  # ISO date
+    reflectance: dict[str, float]  # {"Green": 0.485, "Red": 0.485, ...}
+
+    @classmethod
+    def from_yaml(cls, path: Path) -> "PanelCertificate":
+        ...
+
+@dataclass(frozen=True)
+class PanelCapture:
+    """A single panel image (one band) with ROI and computed mean."""
+    image_path: Path
+    band: str
+    capture_time: datetime
+    roi_polygon: list[tuple[int, int]]  # pixel coordinates
+    mean_relative_reflectance: float    # after Steps 1-5 of calibration
+    std_relative_reflectance: float
+    n_pixels_used: int                  # after outlier rejection
+
+def extract_panel_roi(
+    panel_image_path: Path,
+    roi_polygon: list[tuple[int, int]] | None = None,
+    interactive: bool = False,
+) -> PanelCapture:
+    """Extract panel ROI and compute mean relative reflectance.
+
+    If roi_polygon is None and interactive=True, opens a matplotlib window
+    for the user to draw a polygon. Otherwise raises ValueError.
+
+    The polygon is then saved to a sidecar JSON alongside the panel image
+    so subsequent runs can use it without prompting.
+
+    Outlier rejection: drop pixels outside median ± 2 × MAD.
+    """
+
+def compute_rho(
+    panel_capture: PanelCapture,
+    panel_certificate: PanelCertificate,
+) -> float:
+    """Return ρ_band = R_panel / mean(relative_reflectance)."""
+```
+
+**Implementation notes:**
+- Use `matplotlib.widgets.PolygonSelector` for interactive ROI.
+- The ROI sidecar JSON should include the panel serial and capture time so it can't be accidentally applied to the wrong image.
+- Outlier rejection uses Median Absolute Deviation (MAD) for robustness against specular highlights.
+
+### 5.6 `interpolation.py`
+
+Time-based interpolation of ρ between pre- and post-flight panel captures.
+
+```python
+def interpolate_rho(
+    rho_pre: float,
+    t_pre: datetime,
+    rho_post: float,
+    t_post: datetime,
+    t_target: datetime,
+) -> float:
+    """Linearly interpolate ρ at t_target between pre- and post-flight values.
+
+    Clamps t_target to [t_pre, t_post] — extrapolation is not allowed.
+    Logs a warning if t_target is outside the panel-bracketed window.
+    """
+```
+
+### 5.7 `calibration.py`
+
+Orchestrator. Ties everything together for a single image, given the calibration mode.
+
+```python
+from enum import Enum
+
+class CalibrationMode(str, Enum):
+    PANEL_ONLY = "panel-only"
+    DLS_ONLY = "dls-only"
+    HYBRID = "hybrid"
+
+def calibrate_image(
+    raw_image_path: Path,
+    output_path: Path,
+    mode: CalibrationMode,
+    panel_certificate: PanelCertificate | None = None,
+    panel_pre: PanelCapture | None = None,
+    panel_post: PanelCapture | None = None,
+) -> CalibrationResult:
+    """Apply full calibration to one M3M image and write output GeoTIFF.
+
+    Modes:
+      - panel-only: requires panel_certificate, panel_pre, panel_post (same band)
+      - dls-only: no panel needed
+      - hybrid: requires all panel arguments (same as panel-only but uses DLS2 too)
+
+    Returns a CalibrationResult dataclass with diagnostics (mean reflectance,
+    std, attitude flags, ρ used, etc.) for QA aggregation.
+    """
+```
+
+### 5.8 `io_geotiff.py`
+
+Reading raw TIFFs and writing calibrated GeoTIFFs that WebODM accepts.
+
+**Critical design choice:** the output TIFF must preserve the original XMP metadata exactly, with one modification: add a custom XMP field `m3m_radcal:Calibrated=true` to mark the file as already-calibrated. WebODM's radiometric calibration should be set to `none` for these files.
+
+```python
+def read_raw_image(path: Path) -> np.ndarray:
+    """Read a single-band 16-bit M3M TIFF as uint16 numpy array."""
+
+def write_calibrated_image(
+    output_path: Path,
+    reflectance_image: np.ndarray,
+    source_metadata: M3MImageMetadata,
+    calibration_info: dict,
+) -> None:
+    """Write a 32-bit float GeoTIFF with reflectance values.
+
+    - Copies all XMP from source TIFF
+    - Adds m3m_radcal namespace with calibration parameters used (mode, ρ, etc.)
+    - Preserves GPS tags, capture timestamp, vignetting/dewarp data (latter for WebODM)
+    - LZW compression to keep file sizes reasonable
+    - Embeds nodata = -9999 for pixels that failed calibration (e.g. pre-clamp)
+    """
+```
+
+**Implementation notes:**
+- Use `rasterio` for the GeoTIFF write, but use `exiftool` (via pyexiftool) to copy XMP after writing — rasterio doesn't preserve XMP cleanly.
+- Output dtype: `float32` (sufficient precision for reflectance, half the size of float64).
+- File size will be ~5x the input due to dtype change. Document this.
+
+### 5.9 `qa.py`
+
+Generates a per-flight QA report.
+
+```python
+def generate_qa_report(
+    calibration_results: list[CalibrationResult],
+    output_path: Path,
+) -> None:
+    """Write a Markdown + PNG-figures QA report.
+
+    Includes:
+      - Per-band histograms of mean reflectance across all images
+      - DLS2 irradiance time series (full flight)
+      - Aircraft attitude vs. time, with suspect-attitude flags
+      - ρ values used (interpolation curve)
+      - Pre/post panel residuals (% drift in ρ)
+      - List of any flagged images with reasons
+    """
+```
+
+### 5.10 `cli.py`
+
+Typer-based CLI.
+
+```
+Usage:
+  m3m-radcal calibrate <input_dir> <output_dir>
+    [--panel-config PATH]
+    [--panel-pre PATH]
+    [--panel-post PATH]
+    [--mode {panel-only,dls-only,hybrid}]
+    [--bands G,R,RE,NIR]
+    [--workers N]
+    [--qa-report PATH]
+    [--dry-run]
+
+  m3m-radcal extract-panel-roi <panel_image>
+    [--bands G,R,RE,NIR]
+    [--save-roi PATH]
+
+  m3m-radcal inspect <image_path>
+    # prints all parsed metadata for one image — useful for debugging
+```
+
+**Implementation notes:**
+- Use `concurrent.futures.ProcessPoolExecutor` for batch parallelism. Default `--workers` to `os.cpu_count() // 2` (calibration is CPU-bound and competes with I/O).
+- `--dry-run` does everything except writing output files — for sanity-checking before a long batch.
+- The `extract-panel-roi` subcommand is run interactively before the main `calibrate` command. It saves a JSON sidecar that `calibrate` then reads.
+
+---
+
+## 6. Configuration files
+
+### 6.1 `config/sentera_panel_default.yaml`
+
+```yaml
+# Sentera Calibrated Reflectance Panel
+# Copy this file, edit with values from YOUR panel's calibration certificate,
+# and pass to m3m-radcal via --panel-config.
+panel_serial: "REPLACE_WITH_YOUR_SERIAL"
+calibration_date: "YYYY-MM-DD"
+manufacturer: "Sentera"
+model: "Calibrated Reflectance Panel"
+
+# Per-band reflectance values from the certificate.
+# Sentera certificates typically give values in 5 or 10 nm increments;
+# use the value closest to the M3M band center, OR integrate over the band's FWHM.
+# M3M band centers: Green=560, Red=650, RedEdge=730, NIR=860 nm.
+reflectance:
+  Green: 0.485     # at 560 nm — REPLACE WITH YOUR CERTIFICATE'S VALUE
+  Red: 0.485       # at 650 nm
+  RedEdge: 0.485   # at 730 nm
+  NIR: 0.485       # at 860 nm
+
+# Panel age warning: tool warns if calibration_date is older than this many years.
+max_age_years: 2
+```
+
+### 6.2 `config/m3m_bands.yaml`
+
+```yaml
+# DJI Mavic 3M multispectral band reference. Read-only — do not edit.
+# Source: DJI Mavic 3M product specs and Image Processing Guide.
+bands:
+  Green:
+    sensor_index: 1
+    center_wavelength_nm: 560
+    bandwidth_fwhm_nm: 16
+    filename_token: "MS_G"
+  Red:
+    sensor_index: 2
+    center_wavelength_nm: 650
+    bandwidth_fwhm_nm: 16
+    filename_token: "MS_R"
+  RedEdge:
+    sensor_index: 3
+    center_wavelength_nm: 730
+    bandwidth_fwhm_nm: 16
+    filename_token: "MS_RE"
+  NIR:
+    sensor_index: 4
+    center_wavelength_nm: 860
+    bandwidth_fwhm_nm: 26
+    filename_token: "MS_NIR"
+```
+
+---
+
+## 7. File naming convention
+
+The tool consumes DJI's default file naming. **Do not rename input files.** DJI's pattern is:
+
+- Multispectral: `DJI_<YYYYMMDDHHMMSS>_<NNNN>_MS_<BAND>.TIF`
+  - e.g. `DJI_20250611160251_0001_MS_NIR.TIF`
+- RGB: `DJI_<YYYYMMDDHHMMSS>_<NNNN>_D.JPG`
+
+The tool determines the band from XMP metadata (`drone-dji:BandName`), not the filename — files renamed by the user still work correctly. The filename is preserved on output with a suffix:
+
+- Input: `DJI_20250611160251_0001_MS_NIR.TIF`
+- Output: `DJI_20250611160251_0001_MS_NIR_REFL.TIF`
+
+This makes it impossible to accidentally overwrite originals and trivially clear from a directory listing which files have been calibrated.
+
+---
+
+## 8. End-user workflow
+
+This is what Theodore will actually do, day to day. Document this in `docs/workflow.md`:
+
+1. **Once per panel:** edit `sentera_panel.yaml` with your panel's certificate values. Save in your project directory.
+2. **Each flight, on the field:**
+   - Before takeoff: hover the M3M ~1.5–2 m above the panel, capture 3–4 images with good exposure (the panel should fill at least 30% of the frame).
+   - Fly the mission as normal.
+   - After return-to-home but before landing: hover over the panel again at the same altitude, capture another 3–4 images.
+3. **Back at the office:**
+   - Copy SD card contents to a flight directory: e.g. `~/flights/2025-06-11_canola_VS01/`
+   - Identify the pre- and post-flight panel image filenames (the first ~5 and last ~5 captures).
+   - Run `m3m-radcal extract-panel-roi <pre_flight_panel_image>` for one panel image of each band — draws ROI once, saves to JSON.
+   - Repeat for the post-flight panel.
+   - Run `m3m-radcal calibrate ./raw ./calibrated --panel-config ../panel.yaml --panel-pre ./pre_panel_roi.json --panel-post ./post_panel_roi.json --mode hybrid`
+   - Review the QA report (`./calibrated/qa_report.md`) — check ρ drift between pre/post (large drift = inconsistent illumination, consider re-flying or accepting larger uncertainty).
+4. **In WebODM:** create a project, drag in `./calibrated/*.TIF` and `./raw/*_D.JPG` (RGB), set `radiometric-calibration: none`, process as normal.
+
+---
+
+## 9. Test strategy
+
+### 9.1 Unit tests
+Each module gets unit tests with synthetic inputs where possible (e.g. test exposure normalization with a known DN/exposure/gain → known output).
+
+### 9.2 Integration tests
+- `tests/data/` contains 2-3 sample M3M TIFFs (one per band, ideally a small flight with ~10 images). These are real files committed to the repo for reproducibility.
+- An end-to-end integration test that calibrates the sample data and snapshots the output mean/std per band. Regression detection: if any future code change moves the output by > 0.1% from the snapshot, the test fails.
+
+### 9.3 Cross-validation against external tools
+This is the gold standard: run the same flight through DJI Terra OR Pix4D OR ODM with their built-in radiometric calibration, and compare per-pixel reflectance against this tool's output. Document expected differences (Pix4D and DJI Terra both apply panel correction, so should match closely; ODM's relative-only mode will be off by ρ).
+
+This validation is a **manual, periodic step**, not an automated test. Document the procedure in `docs/validation.md`.
+
+### 9.4 Visual sanity checks
+- Open the calibrated TIFF in QGIS, set min/max stretch to 0.0–1.0.
+- Vegetation should read 0.4–0.7 in NIR, 0.05–0.15 in Red.
+- Bare soil should read 0.20–0.35 across all bands.
+- Calibrated reflectance panel pixels should read very close to the certificate values.
+
+---
+
+## 10. Open questions and decision points
+
+These are points where Claude Code should pause and ask Theodore (or verify against ODM source) before guessing:
+
+1. **Vignetting polynomial sign convention.** The DJI guide says "multiply by (k[5]·r⁶ + ... + k[0]·r + 1.0)". Verify the *signs* of the coefficients in real metadata produce a correction that brightens corners (not darkens them). If corners get darker after applying, the sign is inverted relative to the guide.
+2. **`SensorGainAdjustment` semantics.** The DJI guide implies this is a multiplicative correction (`pCam` in Eq. 4) but is ambiguous about whether it's already incorporated into `Irradiance`. Test on a real image: compute reflectance with and without applying SensorGainAdjustment and check which produces sensible vegetation reflectance values (0.5–0.7 NIR, 0.05–0.15 Red).
+3. **Panel reflectance band-matching.** Sentera's certificate gives values at specific wavelengths. Does the user use the M3M band-center value, or integrate over the band's FWHM, or weight by the M3M's spectral response curve (which DJI doesn't publish)? **Decision: start with band-center values for simplicity; document this in the QA report so users know.**
+4. **Time interpolation of ρ.** Linear interpolation between two panel captures assumes monotonic illumination change. On partly-cloudy days this is wrong, and only the hybrid mode (with DLS2) really handles it. **Recommendation: in the QA report, plot DLS2 irradiance time series alongside the linear ρ interpolation, so user can see whether linear is reasonable for their flight.**
+5. **Multi-image panel averaging.** When the user takes 3-4 panel shots, should ρ be computed from the average across all of them, or per-image with statistics? **Recommendation: compute per-image, then take the median across the 3-4 images for robustness, and report the spread in the QA output.**
+
+---
+
+## 11. Dependencies
+
+```toml
+# pyproject.toml dependencies
+[project]
+dependencies = [
+    "numpy>=1.26",
+    "rasterio>=1.3",
+    "pyexiftool>=0.5",
+    "typer>=0.12",
+    "pyyaml>=6.0",
+    "matplotlib>=3.8",      # for interactive ROI selection and QA plots
+    "tqdm>=4.66",           # progress bars for batch
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+]
+```
+
+System dependency: `exiftool` (Perl-based, install via `apt`/`brew`/`choco`).
+
+---
+
+## 12. Implementation order (suggested for Claude Code)
+
+Build and validate one module at a time. Don't try to write the whole thing then debug at the end.
+
+1. `metadata.py` + tests — most surprises hide here. Validate against the sample TIFF in `tests/data/`.
+2. `vignette.py` + tests — verify visually with a single image.
+3. `exposure.py` + tests.
+4. `irradiance.py` + tests.
+5. `io_geotiff.py` + tests — important to verify XMP preservation works before building things that depend on output files.
+6. `panel.py` + tests — needs interactive ROI, save sample ROI JSON to repo.
+7. `interpolation.py` + tests.
+8. `calibration.py` — orchestrator, ties it all together.
+9. `cli.py` — Typer wrapper.
+10. `qa.py` — the polish step. Don't build until everything else works.
+
+After each module is done, commit to git. After steps 5 and 8, run a manual visual validation in QGIS.
+
+---
+
+## 13. Out of scope for v1
+
+These are deliberately not in v1, to keep scope contained. Add to a `FUTURE.md` for later:
+
+- Lens distortion correction (DJI's `DewarpData` and `DewarpHMatrix`) — WebODM handles this.
+- Band alignment (DJI's `CalibratedHMatrix`) — WebODM handles this.
+- DJI Cloud API or Pix4D Cloud direct integration.
+- A QGIS plugin wrapper.
+- Batch processing of multiple flights with auto-detection of pre/post panel captures.
+- Advanced atmospheric correction (DOS, FLAASH, etc.).
+- Multi-panel ELM (using two panels of different reflectance for a two-point fit).
+- Confidence intervals or per-pixel uncertainty propagation.
+- Real-time processing during flight.
+
+---
+
+## 14. Performance targets
+
+For a typical 600-image multispectral flight (150 captures × 4 bands):
+- Calibration: under 5 minutes on an 8-core workstation.
+- Memory: under 4 GB peak (process images in parallel, not all at once).
+- Output disk: ~5 GB (4× input size due to float32 vs uint16).
+
+---
+
+End of spec.
