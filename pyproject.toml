@@ -49,6 +49,7 @@ ignore = [
     "ANN101",  # missing self annotation
     "ANN102",  # missing cls annotation
     "ANN401",  # Any is fine in some places
+    "B008",    # Typer requires function calls in argument defaults
 ]
 
 [tool.mypy]
@@ -57,7 +58,7 @@ strict = true
 files = ["src/"]
 
 [[tool.mypy.overrides]]
-module = ["exiftool.*", "rasterio.*", "matplotlib.*", "yaml.*"]
+module = ["exiftool.*", "rasterio.*", "matplotlib.*", "yaml.*", "tqdm.*", "typer.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
