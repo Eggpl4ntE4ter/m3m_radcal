@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -103,8 +102,7 @@ class TestWriteCalibratedImage:
         output = tmp_path / "output.tif"
         if image is None:
             image = np.ones(_SHAPE, dtype=np.float32) * 0.5
-        with patch("m3m_radcal.io_geotiff._copy_xmp"):
-            write_calibrated_image(output, image, md, cal_info or {})
+        write_calibrated_image(output, image, md, cal_info or {})
         return source, output
 
     def test_creates_output_file(self, tmp_path: Path) -> None:
@@ -142,20 +140,28 @@ class TestWriteCalibratedImage:
         source = _write_tiff(tmp_path / "source.tif")
         md = _make_metadata(source)
         deep = tmp_path / "sub" / "deep" / "output.tif"
-        with patch("m3m_radcal.io_geotiff._copy_xmp"):
-            write_calibrated_image(deep, np.ones(_SHAPE, dtype=np.float32), md, {})
+        write_calibrated_image(deep, np.ones(_SHAPE, dtype=np.float32), md, {})
         assert deep.exists()
 
-    def test_copy_xmp_called_with_correct_args(self, tmp_path: Path) -> None:
-        source = _write_tiff(tmp_path / "source.tif")
-        md = _make_metadata(source)
-        output = tmp_path / "output.tif"
-        cal_info = {"Mode": "panel-only"}
-        with patch("m3m_radcal.io_geotiff._copy_xmp") as mock_copy:
-            write_calibrated_image(
-                output, np.ones(_SHAPE, dtype=np.float32), md, cal_info
-            )
-        mock_copy.assert_called_once_with(source, output, cal_info)
+    def test_calibration_info_appears_in_output_xmp(
+        self, tmp_path: Path, sample_nir_tiff: Path
+    ) -> None:
+        """cal_info values round-trip into the output XMP readable by exiftool."""
+        import exiftool
+
+        from m3m_radcal.metadata import read_metadata
+
+        md = read_metadata(sample_nir_tiff)
+        raw = read_raw_image(sample_nir_tiff)
+        output = tmp_path / "output_REFL.tif"
+        write_calibrated_image(
+            output, raw.astype(np.float32), md, {"Mode": "panel-only"}
+        )
+
+        with exiftool.ExifToolHelper() as et:
+            meta = et.get_metadata([str(output)], params=["-G1"])[0]
+
+        assert meta.get("XMP:Mode") == "panel-only"
 
     def test_preserves_source_crs(self, tmp_path: Path) -> None:
         crs = CRS.from_epsg(4326)
@@ -163,8 +169,7 @@ class TestWriteCalibratedImage:
         source = _write_tiff(tmp_path / "source.tif", crs=crs, transform=transform)
         md = _make_metadata(source)
         output = tmp_path / "output.tif"
-        with patch("m3m_radcal.io_geotiff._copy_xmp"):
-            write_calibrated_image(output, np.ones(_SHAPE, dtype=np.float32), md, {})
+        write_calibrated_image(output, np.ones(_SHAPE, dtype=np.float32), md, {})
         with rasterio.open(output) as dst:
             assert dst.crs == crs
 
@@ -253,6 +258,7 @@ class TestIoIntegration:
         with exiftool.ExifToolHelper() as et:
             meta = et.get_metadata([str(output)], params=["-G1"])[0]
 
-        # exiftool reads custom namespace as XMP-m3m_radcal:Calibrated
-        calibrated = meta.get("XMP-m3m_radcal:Calibrated", "")
+        # pyexiftool's -G (family-0) collapses all XMP namespaces to "XMP:",
+        # so our m3m_radcal:Calibrated property appears as "XMP:Calibrated".
+        calibrated = meta.get("XMP:Calibrated", "")
         assert str(calibrated).lower() in {"true", "1", "yes"}

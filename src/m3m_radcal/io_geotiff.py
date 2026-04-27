@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
-import exiftool
 import numpy as np
 import rasterio
 
@@ -29,9 +29,14 @@ def write_calibrated_image(
 ) -> None:
     """Write a 32-bit float GeoTIFF with reflectance values.
 
-    Step 1: rasterio writes pixel data + spatial reference (LZW-compressed).
-    Step 2: exiftool copies all XMP from source and adds m3m_radcal fields.
-    nodata=-9999 marks pixels that failed calibration (e.g. pre-clamp).
+    Pixel data is written by rasterio (LZW-compressed, nodata=-9999).
+    XMP is copied from the source in a single rasterio pass and the
+    m3m_radcal:Calibrated tag is injected into the raw XMP string.
+
+    DJI M3M TIFFs embed multispectral tags (BandName, Irradiance, etc.) in a
+    second XMP packet that exiftool's -tagsfromfile skips and that exiftool
+    considers non-writable. The rasterio xml:XMP domain reads both packets and
+    raw string injection avoids the exiftool tag-database constraint entirely.
     """
     source_path = source_metadata.file_path
     image = reflectance_image.astype(np.float32)
@@ -40,6 +45,9 @@ def write_calibrated_image(
     with rasterio.open(source_path) as src:
         crs = src.crs
         transform = src.transform
+        xmp_str = (src.tags(ns="xml:XMP") or {}).get("xml:XMP", "")
+
+    xmp_out = _inject_calibration_xmp(xmp_str, calibration_info) if xmp_str else xmp_str
 
     with rasterio.open(
         output_path,
@@ -55,25 +63,32 @@ def write_calibrated_image(
         compress="lzw",
     ) as dst:
         dst.write(image, 1)
+        if xmp_out:
+            dst.update_tags(ns="xml:XMP", **{"xml:XMP": xmp_out})
 
-    _copy_xmp(source_path, output_path, calibration_info)
     logger.debug("Wrote calibrated GeoTIFF: %s", output_path)
 
 
-def _copy_xmp(
-    source_path: Path,
-    output_path: Path,
+def _inject_calibration_xmp(
+    xmp_str: str,
     calibration_info: dict[str, Any],
-) -> None:
-    """Copy all XMP from source TIFF and write m3m_radcal calibration tags."""
-    params: list[str] = [
-        "-tagsfromfile", str(source_path),
-        "-XMP:all",
-        "-XMP-m3m_radcal:Calibrated=true",
-    ]
-    for key, value in calibration_info.items():
-        params.append(f"-XMP-m3m_radcal:{key}={value}")
-    params += ["-overwrite_original", str(output_path)]
+) -> str:
+    """Inject m3m_radcal:Calibrated and calibration_info into a raw XMP string."""
+    ns_decl = 'xmlns:m3m_radcal="http://ns.m3m_radcal/1.0/"'
+    if ns_decl not in xmp_str:
+        xmp_str = re.sub(
+            r"(<rdf:Description\b)",
+            f"\\1 {ns_decl}",
+            xmp_str,
+            count=1,
+        )
 
-    with exiftool.ExifToolHelper() as et:
-        et.execute(*params)
+    tags_xml = "\n   <m3m_radcal:Calibrated>true</m3m_radcal:Calibrated>"
+    for key, value in calibration_info.items():
+        tags_xml += f"\n   <m3m_radcal:{key}>{value}</m3m_radcal:{key}>"
+
+    return xmp_str.replace(
+        "</rdf:Description>",
+        tags_xml + "\n  </rdf:Description>",
+        1,
+    )

@@ -494,7 +494,7 @@ def write_calibrated_image(
 ```
 
 **Implementation notes:**
-- Use `rasterio` for the GeoTIFF write, but use `exiftool` (via pyexiftool) to copy XMP after writing — rasterio doesn't preserve XMP cleanly.
+- Read source XMP via rasterio's `xml:XMP` metadata domain (`src.tags(ns="xml:XMP")`), inject the `m3m_radcal:Calibrated=true` marker and any `calibration_info` values directly into the XMP string, and write it back via `dst.update_tags(ns="xml:XMP", ...)` in the same rasterio pass as the pixel data. **Do not use exiftool for XMP copying.** DJI M3M TIFFs embed multispectral metadata (BandName, Irradiance, VignettingData, etc.) in a second XMP packet that exiftool's `-tagsfromfile` silently skips; additionally, exiftool's tag database does not include custom namespaces (like `m3m_radcal`) as writable. The rasterio `xml:XMP` domain reads both XMP packets as a single string, so raw string injection is the only approach that handles both constraints reliably.
 - Output dtype: `float32` (sufficient precision for reflectance, half the size of float64).
 - File size will be ~5x the input due to dtype change. Document this.
 
