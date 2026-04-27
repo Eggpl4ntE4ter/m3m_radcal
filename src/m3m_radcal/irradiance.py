@@ -28,7 +28,8 @@ def normalize_by_irradiance(
 
 def is_attitude_suspect(
     metadata: M3MImageMetadata,
-    threshold_deg: float = 15.0,
+    roll_threshold_deg: float = 15.0,
+    pitch_threshold_deg: float = 20.0,
 ) -> bool:
     """Return True if aircraft attitude makes the DLS2 irradiance unreliable.
 
@@ -36,16 +37,12 @@ def is_attitude_suspect(
     attenuates the reading.  Images flagged here are still processed —
     the caller (calibration.py) decides what to do based on the chosen mode.
 
-    Check: |sun_sensor_roll| > threshold  OR  |sun_sensor_pitch| > threshold.
-
-    SPEC DISCREPANCY: §3.5 writes the pitch check as |Pitch - 90°| and §5.4
-    writes it as |sun_sensor_pitch + 90|.  Both formulas yield values > 90°
-    for all realistic attitudes (sample data: SunSensorPitch = 15.5°, giving
-    |15.5 + 90| = 105.5°) and would flag every image.  The physically correct
-    check is |sun_sensor_pitch| — deviation from the sensor's upward-facing
-    nominal (0°).  Using that here; see SPEC §10 open question.
+    DLS2 reports attitude relative to level flight (0° = level).
+    Roll baseline is near zero during straight cruise, so 15° is a tight
+    limit.  Pitch is typically 10-20° nose-down during forward cruise, so
+    the pitch threshold is looser at 20°.
     """
     return (
-        abs(metadata.sun_sensor_roll) > threshold_deg
-        or abs(metadata.sun_sensor_pitch) > threshold_deg
+        abs(metadata.sun_sensor_roll) > roll_threshold_deg
+        or abs(metadata.sun_sensor_pitch) > pitch_threshold_deg
     )

@@ -110,41 +110,61 @@ class TestIsAttitudeSuspect:
         md = _make_metadata(**{"XMP:SunSensorRoll": -16.0, "XMP:SunSensorPitch": 0.0})
         assert is_attitude_suspect(md)
 
-    def test_pitch_over_threshold_is_suspect(self) -> None:
-        md = _make_metadata(**{"XMP:SunSensorRoll": 0.0, "XMP:SunSensorPitch": 16.0})
+    def test_pitch_over_pitch_threshold_is_suspect(self) -> None:
+        md = _make_metadata(**{"XMP:SunSensorRoll": 0.0, "XMP:SunSensorPitch": 21.0})
         assert is_attitude_suspect(md)
 
-    def test_exactly_at_threshold_not_suspect(self) -> None:
-        md = _make_metadata(**{"XMP:SunSensorRoll": 15.0, "XMP:SunSensorPitch": 15.0})
+    def test_pitch_at_roll_threshold_not_suspect(self) -> None:
+        """Pitch=16° is under the 20° pitch threshold; only exceeds the roll limit."""
+        md = _make_metadata(**{"XMP:SunSensorRoll": 0.0, "XMP:SunSensorPitch": 16.0})
         assert not is_attitude_suspect(md)
 
-    def test_just_over_threshold_is_suspect(self) -> None:
+    def test_exactly_at_thresholds_not_suspect(self) -> None:
+        md = _make_metadata(**{"XMP:SunSensorRoll": 15.0, "XMP:SunSensorPitch": 20.0})
+        assert not is_attitude_suspect(md)
+
+    def test_just_over_roll_threshold_is_suspect(self) -> None:
         md = _make_metadata(**{"XMP:SunSensorRoll": 15.01, "XMP:SunSensorPitch": 0.0})
         assert is_attitude_suspect(md)
 
-    def test_custom_threshold(self) -> None:
+    def test_just_over_pitch_threshold_is_suspect(self) -> None:
+        md = _make_metadata(**{"XMP:SunSensorRoll": 0.0, "XMP:SunSensorPitch": 20.01})
+        assert is_attitude_suspect(md)
+
+    def test_custom_roll_threshold(self) -> None:
         md = _make_metadata(**{"XMP:SunSensorRoll": 20.0, "XMP:SunSensorPitch": 0.0})
-        assert is_attitude_suspect(md, threshold_deg=10.0)
-        assert not is_attitude_suspect(md, threshold_deg=25.0)
+        assert is_attitude_suspect(md, roll_threshold_deg=10.0)
+        assert not is_attitude_suspect(md, roll_threshold_deg=25.0)
+
+    def test_custom_pitch_threshold(self) -> None:
+        md = _make_metadata(**{"XMP:SunSensorRoll": 0.0, "XMP:SunSensorPitch": 25.0})
+        assert is_attitude_suspect(md, pitch_threshold_deg=20.0)
+        assert not is_attitude_suspect(md, pitch_threshold_deg=30.0)
 
     def test_sample_tiff_attitude(self) -> None:
         """Sample TIFF: SunSensorRoll=-4.9°, SunSensorPitch=15.5°.
-        Pitch is just above the default 15° threshold → flagged as suspect.
+        Both within defaults (roll<15°, pitch<20°) → not suspect.
         """
-        assert is_attitude_suspect(_MD, threshold_deg=15.0)
-        # Below 16° threshold it should clear
-        assert not is_attitude_suspect(_MD, threshold_deg=16.0)
+        assert not is_attitude_suspect(_MD)
+        # Still clear if we tighten roll threshold above 4.9°
+        assert not is_attitude_suspect(_MD, roll_threshold_deg=10.0)
+        # Flagged if pitch threshold drops below 15.5°
+        assert is_attitude_suspect(_MD, pitch_threshold_deg=15.0)
 
     def test_both_components_checked(self) -> None:
-        """Suspect if EITHER roll or pitch exceeds threshold."""
-        # Only roll bad
-        md_roll = _make_metadata(**{"XMP:SunSensorRoll": 20.0, "XMP:SunSensorPitch": 0.0})
+        """Suspect if EITHER roll or pitch exceeds its threshold."""
+        # Only roll bad (>15°)
+        md_roll = _make_metadata(**{
+            "XMP:SunSensorRoll": 20.0, "XMP:SunSensorPitch": 0.0,
+        })
         assert is_attitude_suspect(md_roll)
-        # Only pitch bad
-        md_pitch = _make_metadata(**{"XMP:SunSensorRoll": 0.0, "XMP:SunSensorPitch": 20.0})
+        # Only pitch bad (>20°)
+        md_pitch = _make_metadata(**{
+            "XMP:SunSensorRoll": 0.0, "XMP:SunSensorPitch": 25.0,
+        })
         assert is_attitude_suspect(md_pitch)
         # Both fine
-        md_ok = _make_metadata(**{"XMP:SunSensorRoll": 5.0, "XMP:SunSensorPitch": 5.0})
+        md_ok = _make_metadata(**{"XMP:SunSensorRoll": 5.0, "XMP:SunSensorPitch": 10.0})
         assert not is_attitude_suspect(md_ok)
 
 

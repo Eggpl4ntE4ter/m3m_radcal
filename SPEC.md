@@ -106,7 +106,7 @@ I_relative_reflectance = I_camera / Irradiance
 
 This produces a value proportional to band reflectance — DJI's `X_camera × pCam_X / (X_LS × pLS_X)` term in Eq. 4. **It is missing only the absolute scaling factor `ρ_X`**, which we obtain from the panel.
 
-**DLS2 attitude check:** the DLS2 has a cosine response. Severe banking (large `SunSensorRoll` or `SunSensorPitch`) makes the irradiance reading unreliable. Flag images where `|Roll| > 15°` OR `|Pitch - 90°| > 15°` (gimbal nominal pitch is -90°) as suspect, but do not exclude them by default — the calibration mode chosen by the user determines what to do.
+**DLS2 attitude check:** the DLS2 has a cosine response. Severe banking (large `SunSensorRoll` or `SunSensorPitch`) makes the irradiance reading unreliable. The DLS2 reports attitude relative to level flight (0° = level), not relative to gimbal pitch. Flag images where `|Roll| > 15°` OR `|Pitch| > 20°` as suspect, but do not exclude them by default — the calibration mode chosen by the user determines what to do. Separate thresholds are used because roll baseline is near zero during cruise while forward cruise pitch is typically 10–20°.
 
 ### 3.6 Step 6 — Panel-based absolute scaling
 
@@ -345,13 +345,17 @@ def normalize_by_irradiance(
     Returns float32 array of relative reflectance (still missing absolute ρ).
     """
 
-def is_attitude_suspect(metadata: M3MImageMetadata, threshold_deg: float = 15.0) -> bool:
+def is_attitude_suspect(
+    metadata: M3MImageMetadata,
+    roll_threshold_deg: float = 15.0,
+    pitch_threshold_deg: float = 20.0,
+) -> bool:
     """Return True if aircraft attitude during DLS2 reading is severe enough
     to make the irradiance value unreliable.
 
-    Checks |sun_sensor_roll| and |sun_sensor_pitch + 90| against threshold.
-    (Nominal nadir gimbal is pitch=-90, but sun sensor is on top of aircraft,
-    so check aircraft pitch, not gimbal pitch.)
+    DLS2 attitude is relative to level flight (0° = level).
+    Separate thresholds for roll (15°) and pitch (20°) because forward
+    cruise pitch is typically 10–20°, while roll baseline is near zero.
     """
 ```
 
