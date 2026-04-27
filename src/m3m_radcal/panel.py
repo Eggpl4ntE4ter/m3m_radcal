@@ -1,0 +1,272 @@
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import yaml
+from matplotlib.path import Path as MplPath
+
+from m3m_radcal.exceptions import CalibrationError
+from m3m_radcal.exposure import normalize_to_radiance
+from m3m_radcal.io_geotiff import read_raw_image
+from m3m_radcal.irradiance import normalize_by_irradiance
+from m3m_radcal.metadata import read_metadata
+from m3m_radcal.vignette import apply_vignetting
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class PanelCertificate:
+    """Sentera (or other) panel reflectance values per band."""
+
+    panel_serial: str
+    calibration_date: str  # ISO date YYYY-MM-DD
+    reflectance: dict[str, float]  # keys must match M3M XMP:BandName values
+
+    @classmethod
+    def from_yaml(cls, path: Path) -> PanelCertificate:
+        """Load panel certificate from a YAML file.
+
+        Required keys: panel_serial, calibration_date, reflectance (dict).
+        Reflectance keys must match the band names in your TIFF files
+        (e.g. "Green", "Red", "Red Edge", "NIR").
+        """
+        with path.open() as fh:
+            data: dict[str, Any] = yaml.safe_load(fh)
+        try:
+            return cls(
+                panel_serial=str(data["panel_serial"]),
+                calibration_date=str(data["calibration_date"]),
+                reflectance={k: float(v) for k, v in data["reflectance"].items()},
+            )
+        except KeyError as exc:
+            raise CalibrationError(
+                f"Panel certificate {path.name} missing required field: {exc}"
+            ) from exc
+        except (TypeError, ValueError) as exc:
+            raise CalibrationError(
+                f"Panel certificate {path.name} has invalid reflectance value: {exc}"
+            ) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class PanelCapture:
+    """A single panel image (one band) with ROI and computed relative reflectance."""
+
+    image_path: Path
+    band: str
+    capture_time: datetime
+    roi_polygon: list[tuple[int, int]]  # pixel coordinates (x, y)
+    mean_relative_reflectance: float    # after pipeline Steps 1-5
+    std_relative_reflectance: float
+    n_pixels_used: int                  # pixel count after outlier rejection
+
+
+def extract_panel_roi(
+    panel_image_path: Path,
+    roi_polygon: list[tuple[int, int]] | None = None,
+    interactive: bool = False,
+) -> PanelCapture:
+    """Extract panel ROI and compute mean relative reflectance (Steps 1-5).
+
+    Resolution order for the ROI polygon:
+    1. Use roi_polygon if provided.
+    2. Load from a sidecar JSON (same directory, ``<stem>_roi.json``).
+    3. If interactive=True, open a matplotlib window to draw the polygon
+       and save the result to the sidecar for future runs.
+    4. Raise CalibrationError if none of the above succeeds.
+
+    Outlier rejection: drops pixels outside median +/- 2 x MAD.
+    """
+    if roi_polygon is None:
+        sidecar = _sidecar_path(panel_image_path)
+        if sidecar.exists():
+            roi_polygon = _load_sidecar(sidecar)
+            logger.info("Loaded ROI sidecar: %s", sidecar)
+        elif interactive:
+            roi_polygon = _interactive_roi(panel_image_path)
+            meta_for_sidecar = read_metadata(panel_image_path)
+            _save_sidecar(sidecar, roi_polygon, meta_for_sidecar.utc_at_exposure)
+            logger.info("Saved ROI sidecar: %s", sidecar)
+        else:
+            raise CalibrationError(
+                f"No ROI polygon provided and no sidecar found at {sidecar}. "
+                "Pass roi_polygon=, run with interactive=True, or run "
+                "m3m-radcal extract-panel-roi first."
+            )
+
+    metadata = read_metadata(panel_image_path)
+    raw = read_raw_image(panel_image_path)
+
+    # Pipeline Steps 1-5: black level → exposure → vignetting → DLS2
+    radiance = normalize_to_radiance(raw, metadata)
+    devigged = apply_vignetting(radiance, metadata)
+    rel_refl = normalize_by_irradiance(devigged, metadata)
+
+    mask = _polygon_mask(rel_refl.shape, roi_polygon)
+    roi_pixels = rel_refl[mask]
+
+    if roi_pixels.size == 0:
+        raise CalibrationError(
+            f"ROI polygon contains no pixels in {panel_image_path.name}. "
+            "Check that the coordinates are within the image bounds."
+        )
+
+    keep = _mad_filter(roi_pixels)
+    clean = roi_pixels[keep]
+
+    if clean.size == 0:
+        raise CalibrationError(
+            f"All ROI pixels rejected by outlier filter in {panel_image_path.name}."
+        )
+
+    return PanelCapture(
+        image_path=panel_image_path,
+        band=metadata.band_name,
+        capture_time=metadata.utc_at_exposure,
+        roi_polygon=roi_polygon,
+        mean_relative_reflectance=float(np.mean(clean)),
+        std_relative_reflectance=float(np.std(clean)),
+        n_pixels_used=int(clean.size),
+    )
+
+
+def compute_rho(
+    panel_capture: PanelCapture,
+    panel_certificate: PanelCertificate,
+) -> float:
+    """Return rho_band = R_panel / mean_relative_reflectance.
+
+    R_panel comes from the certificate for the capture's band.
+    Raises CalibrationError if the band is not in the certificate.
+    """
+    band = panel_capture.band
+    if band not in panel_certificate.reflectance:
+        raise CalibrationError(
+            f"Band {band!r} not found in panel certificate "
+            f"(available: {sorted(panel_certificate.reflectance)}). "
+            "Check that the YAML reflectance keys match your TIFF band names."
+        )
+    return panel_certificate.reflectance[band] / panel_capture.mean_relative_reflectance
+
+
+# ---------------------------------------------------------------------------
+# Private helpers
+# ---------------------------------------------------------------------------
+
+
+def _sidecar_path(image_path: Path) -> Path:
+    """Return the ROI sidecar JSON path (<stem>_roi.json next to the image)."""
+    return image_path.with_name(image_path.stem + "_roi.json")
+
+
+def _polygon_mask(
+    shape: tuple[int, int],
+    polygon: list[tuple[int, int]],
+) -> np.ndarray:
+    """Return a (height x width) bool mask with True inside the polygon.
+
+    Polygon coordinates are (x, y) in pixel space (column, row).
+    """
+    height, width = shape
+    x_grid, y_grid = np.meshgrid(
+        np.arange(width, dtype=np.float64),
+        np.arange(height, dtype=np.float64),
+    )
+    points = np.c_[x_grid.ravel(), y_grid.ravel()]
+    path = MplPath([(float(x), float(y)) for x, y in polygon])
+    return path.contains_points(points).reshape(height, width)
+
+
+def _mad_filter(values: np.ndarray, k: float = 2.0) -> np.ndarray:
+    """Return a boolean mask keeping values within k * MAD of the median.
+
+    If MAD is zero (all values identical), keeps everything.
+    """
+    median = float(np.median(values))
+    mad = float(np.median(np.abs(values - median)))
+    if mad == 0.0:
+        return np.ones(values.shape, dtype=bool)
+    return np.abs(values - median) <= k * mad
+
+
+def _load_sidecar(sidecar_path: Path) -> list[tuple[int, int]]:
+    """Load polygon coordinates from a ROI sidecar JSON."""
+    with sidecar_path.open() as fh:
+        data: dict[str, Any] = json.load(fh)
+    try:
+        polygon: list[tuple[int, int]] = [
+            (int(pt[0]), int(pt[1])) for pt in data["roi_polygon"]
+        ]
+    except (KeyError, TypeError, IndexError, ValueError) as exc:
+        raise CalibrationError(
+            f"Malformed ROI sidecar {sidecar_path.name}: {exc}"
+        ) from exc
+    if len(polygon) < 3:
+        raise CalibrationError(
+            f"ROI sidecar {sidecar_path.name} has fewer than 3 vertices "
+            f"({len(polygon)} found)."
+        )
+    return polygon
+
+
+def _save_sidecar(
+    sidecar_path: Path,
+    polygon: list[tuple[int, int]],
+    capture_time: datetime,
+) -> None:
+    """Write a ROI sidecar JSON including capture_time for provenance."""
+    payload = {
+        "capture_time": capture_time.isoformat(),
+        "roi_polygon": [[x, y] for x, y in polygon],
+        "created_utc": datetime.now(tz=UTC).isoformat(),
+    }
+    sidecar_path.write_text(json.dumps(payload, indent=2))
+
+
+def _interactive_roi(image_path: Path) -> list[tuple[int, int]]:
+    """Open a matplotlib window for the user to draw a polygon ROI.
+
+    The user draws a polygon over the panel surface and double-clicks to
+    finish. Raises CalibrationError if the window is closed without a
+    valid polygon (fewer than 3 vertices).
+    """
+    import matplotlib.pyplot as plt
+    import rasterio
+    from matplotlib.widgets import PolygonSelector
+
+    with rasterio.open(image_path) as src:
+        image = src.read(1).astype(np.float32)
+
+    p2, p98 = float(np.percentile(image, 2)), float(np.percentile(image, 98))
+    if p98 > p2:
+        image = np.clip((image - p2) / (p98 - p2), 0.0, 1.0)
+
+    _fig, ax = plt.subplots(figsize=(10, 8))
+    ax.imshow(image, cmap="gray", vmin=0, vmax=1)
+    ax.set_title(
+        f"Draw panel ROI — double-click to finish\n{image_path.name}",
+        fontsize=10,
+    )
+
+    vertices: list[tuple[float, float]] = []
+
+    def _onselect(verts: list[tuple[float, float]]) -> None:
+        nonlocal vertices
+        vertices = verts
+
+    _selector = PolygonSelector(ax, _onselect)  # type: ignore[arg-type]
+    plt.tight_layout()
+    plt.show()
+
+    if len(vertices) < 3:
+        raise CalibrationError(
+            "Interactive ROI cancelled or completed with fewer than 3 vertices."
+        )
+    return [(round(x), round(y)) for x, y in vertices]
