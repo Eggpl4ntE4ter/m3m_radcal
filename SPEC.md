@@ -113,7 +113,7 @@ This produces a value proportional to band reflectance — DJI's `X_camera × pC
 For each panel capture (one before flight, one after), the user (or an interactive ROI tool) selects a polygon over the panel surface in the panel image. The tool then:
 
 1. Runs Steps 1–5 above on the panel image.
-2. Computes the mean `I_relative_reflectance` over the ROI pixels (with outlier rejection — drop pixels outside ±2σ to remove specular hotspots and dust).
+2. Computes the mean `I_relative_reflectance` over the ROI pixels (with outlier rejection — drop pixels outside median ± 2×MAD to remove specular hotspots and dust).
 3. Computes the panel scaling factor:
 
 ```
@@ -396,7 +396,7 @@ def extract_panel_roi(
     """Extract panel ROI and compute mean relative reflectance.
 
     If roi_polygon is None and interactive=True, opens a matplotlib window
-    for the user to draw a polygon. Otherwise raises ValueError.
+    for the user to draw a polygon. Otherwise raises CalibrationError.
 
     The polygon is then saved to a sidecar JSON alongside the panel image
     so subsequent runs can use it without prompting.
@@ -413,8 +413,9 @@ def compute_rho(
 
 **Implementation notes:**
 - Use `matplotlib.widgets.PolygonSelector` for interactive ROI.
-- The ROI sidecar JSON should include the panel serial and capture time so it can't be accidentally applied to the wrong image.
+- The ROI sidecar JSON (`<stem>_roi.json`) is saved next to the panel TIFF. It contains three fields: `capture_time` (ISO timestamp), `roi_polygon` (list of `[x, y]` pixel coordinates), and `created_utc` (when the sidecar was written). Panel serial is not stored — the convention of keeping sidecars alongside their TIFFs prevents misapplication.
 - Outlier rejection uses Median Absolute Deviation (MAD) for robustness against specular highlights.
+- v1 applies the same polygon to all four bands. Per-band offset correction (to account for sub-pixel sensor offsets) is deferred to v2.
 
 ### 5.6 `interpolation.py`
 
@@ -527,26 +528,29 @@ Typer-based CLI.
 Usage:
   m3m-radcal calibrate <input_dir> <output_dir>
     [--panel-config PATH]
-    [--panel-pre PATH]
-    [--panel-post PATH]
+    [--panel-pre DIR]
+    [--panel-post DIR]
     [--mode {panel-only,dls-only,hybrid}]
     [--bands G,R,RE,NIR]
     [--workers N]
     [--qa-report PATH]
     [--dry-run]
+    [--verbose / -v]
 
   m3m-radcal extract-panel-roi <panel_image>
-    [--bands G,R,RE,NIR]
     [--save-roi PATH]
+    [--verbose / -v]
 
   m3m-radcal inspect <image_path>
+    [--verbose / -v]
     # prints all parsed metadata for one image — useful for debugging
 ```
 
 **Implementation notes:**
 - Use `concurrent.futures.ProcessPoolExecutor` for batch parallelism. Default `--workers` to `os.cpu_count() // 2` (calibration is CPU-bound and competes with I/O).
 - `--dry-run` does everything except writing output files — for sanity-checking before a long batch.
-- The `extract-panel-roi` subcommand is run interactively before the main `calibrate` command. It saves a JSON sidecar that `calibrate` then reads.
+- `--panel-pre DIR` and `--panel-post DIR` each take a **directory** containing panel TIFFs. The CLI discovers TIFFs in that directory that have a `<stem>_roi.json` sidecar alongside them (written by `extract-panel-roi`). One TIFF per band is expected; if multiple TIFFs exist for the same band, the last one in alphabetical order is used.
+- `extract-panel-roi` processes one image at a time (one band). Run it once per panel TIFF — i.e. four times per panel capture (G, R, RE, NIR), eight times total for a pre+post session.
 
 ---
 
@@ -630,15 +634,33 @@ This is what Theodore will actually do, day to day. Document this in `docs/workf
 
 1. **Once per panel:** edit `sentera_panel.yaml` with your panel's certificate values. Save in your project directory.
 2. **Each flight, on the field:**
-   - Before takeoff: hover the M3M ~1.5–2 m above the panel, capture 3–4 images with good exposure (the panel should fill at least 30% of the frame).
+   - Before takeoff: hover the M3M ~1.5–2 m above the panel, capture at least one image per band with good exposure.
    - Fly the mission as normal.
-   - After return-to-home but before landing: hover over the panel again at the same altitude, capture another 3–4 images.
+   - After return-to-home but before landing: hover over the panel again, capture another set.
 3. **Back at the office:**
-   - Copy SD card contents to a flight directory: e.g. `~/flights/2025-06-11_canola_VS01/`
-   - Identify the pre- and post-flight panel image filenames (the first ~5 and last ~5 captures).
-   - Run `m3m-radcal extract-panel-roi <pre_flight_panel_image>` for one panel image of each band — draws ROI once, saves to JSON.
-   - Repeat for the post-flight panel.
-   - Run `m3m-radcal calibrate ./raw ./calibrated --panel-config ../panel.yaml --panel-pre ./pre_panel_roi.json --panel-post ./post_panel_roi.json --mode hybrid`
+   - Copy SD card contents to a flight directory, e.g. `~/flights/2025-06-11_canola_VS01/`.
+   - Identify the pre- and post-flight panel images. Move them into separate directories:
+     ```
+     raw_panels/panel-pre/   ← pre-flight panel TIFFs (4 bands)
+     raw_panels/panel-post/  ← post-flight panel TIFFs (4 bands)
+     ```
+   - Run `extract-panel-roi` once for each panel TIFF (4 per panel session = 8 total):
+     ```
+     m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_G.TIF
+     m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_R.TIF
+     m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_RE.TIF
+     m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_NIR.TIF
+     # repeat for panel-post
+     ```
+     A `_roi.json` sidecar is saved next to each TIF automatically.
+   - Run calibration:
+     ```
+     m3m-radcal calibrate ./raw ./calibrated \
+       --panel-config sentera_panel.yaml \
+       --panel-pre  raw_panels/panel-pre/ \
+       --panel-post raw_panels/panel-post/ \
+       --mode hybrid
+     ```
    - Review the QA report (`./calibrated/qa_report.md`) — check ρ drift between pre/post (large drift = inconsistent illumination, consider re-flying or accepting larger uncertainty).
 4. **In WebODM:** create a project, drag in `./calibrated/*.TIF` and `./raw/*_D.JPG` (RGB), set `radiometric-calibration: none`, process as normal.
 
@@ -668,13 +690,19 @@ This validation is a **manual, periodic step**, not an automated test. Document 
 
 ## 10. Open questions and decision points
 
-These are points where Claude Code should pause and ask Theodore (or verify against ODM source) before guessing:
+These are points where Claude Code should pause and ask Theodore (or verify against ODM source) before guessing.
 
-1. **Vignetting polynomial sign convention.** The DJI guide says "multiply by (k[5]·r⁶ + ... + k[0]·r + 1.0)". Verify the *signs* of the coefficients in real metadata produce a correction that brightens corners (not darkens them). If corners get darker after applying, the sign is inverted relative to the guide.
-2. **`SensorGainAdjustment` semantics.** The DJI guide implies this is a multiplicative correction (`pCam` in Eq. 4) but is ambiguous about whether it's already incorporated into `Irradiance`. Test on a real image: compute reflectance with and without applying SensorGainAdjustment and check which produces sensible vegetation reflectance values (0.5–0.7 NIR, 0.05–0.15 Red).
-3. **Panel reflectance band-matching.** Sentera's certificate gives values at specific wavelengths. Does the user use the M3M band-center value, or integrate over the band's FWHM, or weight by the M3M's spectral response curve (which DJI doesn't publish)? **Decision: start with band-center values for simplicity; document this in the QA report so users know.**
-4. **Time interpolation of ρ.** Linear interpolation between two panel captures assumes monotonic illumination change. On partly-cloudy days this is wrong, and only the hybrid mode (with DLS2) really handles it. **Recommendation: in the QA report, plot DLS2 irradiance time series alongside the linear ρ interpolation, so user can see whether linear is reasonable for their flight.**
-5. **Multi-image panel averaging.** When the user takes 3-4 panel shots, should ρ be computed from the average across all of them, or per-image with statistics? **Recommendation: compute per-image, then take the median across the 3-4 images for robustness, and report the spread in the QA output.**
+**Resolved:**
+
+1. **Vignetting polynomial sign convention.** *(Resolved.)* The implementation applies the DJI polynomial as written (multiply radiance by `k[5]·r⁶ + ... + k[0]·r + 1.0`). Validated against real M3M data — corner brightening is correct.
+2. **`SensorGainAdjustment` semantics.** *(Resolved.)* Treated as a multiplicative per-band factor (`pCam` in DJI Eq. 4), applied after exposure normalisation. Validated against real data producing sensible vegetation reflectance values.
+3. **Panel reflectance band-matching.** *(Resolved.)* v1 uses the M3M band-center wavelength value from the Sentera certificate. No FWHM integration. Users should note this in their methodology.
+4. **Time interpolation of ρ.** *(Resolved.)* v1 uses linear interpolation between pre- and post-flight ρ. The QA report (§5.9) plots the DLS2 irradiance time series so the user can judge whether linear is reasonable.
+5. **Multi-image panel averaging.** *(Resolved for v1.)* The CLI loads one panel TIFF per band per session (the last alphabetically if multiple exist). Multi-image averaging (median across 3–4 captures) is deferred to v2.
+
+**Still open:**
+
+None for v1. See §13 for v2 candidates.
 
 ---
 
@@ -747,6 +775,22 @@ For a typical 600-image multispectral flight (150 captures × 4 bands):
 - Calibration: under 5 minutes on an 8-core workstation.
 - Memory: under 4 GB peak (process images in parallel, not all at once).
 - Output disk: ~5 GB (4× input size due to float32 vs uint16).
+
+---
+
+## 15. Implementation history
+
+Key decisions made during v1 implementation that diverged from or refined the original spec:
+
+- **`XMP:BandName` value for Red Edge is `"RedEdge"` (no space).** The spec and early code used `"Red Edge"`. Corrected to `"RedEdge"` after validating against real M3M TIFFs. All band-name comparisons in the codebase use `"RedEdge"`.
+
+- **ROI sidecar format is flat (`roi_polygon`), not per-band.** Early design sketches suggested a `rois_by_band` dict to allow per-band offsets. v1 instead saves a single `roi_polygon` list in each per-image sidecar (`<stem>_roi.json`), applied identically to all four bands. This is sufficient because M3M sensor offsets are small relative to typical panel sizes. Per-band offset correction is deferred to v2.
+
+- **`--panel-pre` / `--panel-post` take a directory, not a JSON file.** The original §8 workflow showed `--panel-pre ./pre_panel_roi.json`. The implementation takes a directory; the CLI discovers TIFFs that have accompanying `_roi.json` sidecars. This makes the workflow more natural (no manual file renaming or aggregation step).
+
+- **`extract-panel-roi` processes one image at a time.** The original spec implied a single invocation could handle all four bands via `[--bands G,R,RE,NIR]`. The actual command takes one TIFF per call and infers the band from metadata. Users run it four times per panel session.
+
+- **Panel identification is manual in v1.** The spec mentioned automatic detection of pre/post panel captures. v1 requires the user to identify panel images and place them in `panel-pre/` and `panel-post/` directories. Automatic partitioning (altitude-based or time-bracket fallback) is deferred to v2.
 
 ---
 

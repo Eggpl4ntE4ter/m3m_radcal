@@ -70,7 +70,7 @@ def _make_capture(path: Path, band: str = "NIR") -> PanelCapture:
 class TestParseBands:
     def test_all_codes(self) -> None:
         result = _parse_bands("G,R,RE,NIR")
-        assert result == {"Green", "Red", "Red Edge", "NIR"}
+        assert result == {"Green", "Red", "RedEdge", "NIR"}
 
     def test_subset(self) -> None:
         assert _parse_bands("G,NIR") == {"Green", "NIR"}
@@ -85,7 +85,7 @@ class TestParseBands:
         assert _parse_bands("XX,YY") == set()
 
     def test_single_band(self) -> None:
-        assert _parse_bands("RE") == {"Red Edge"}
+        assert _parse_bands("RE") == {"RedEdge"}
 
 
 # ---------------------------------------------------------------------------

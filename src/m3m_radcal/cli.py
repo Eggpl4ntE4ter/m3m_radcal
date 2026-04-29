@@ -29,7 +29,7 @@ app = typer.Typer(
 _BAND_CODES: dict[str, str] = {
     "G": "Green",
     "R": "Red",
-    "RE": "Red Edge",
+    "RE": "RedEdge",
     "NIR": "NIR",
 }
 

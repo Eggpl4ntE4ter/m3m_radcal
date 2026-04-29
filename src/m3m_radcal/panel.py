@@ -35,7 +35,7 @@ class PanelCertificate:
 
         Required keys: panel_serial, calibration_date, reflectance (dict).
         Reflectance keys must match the band names in your TIFF files
-        (e.g. "Green", "Red", "Red Edge", "NIR").
+        (e.g. "Green", "Red", "RedEdge", "NIR").
         """
         with path.open() as fh:
             data: dict[str, Any] = yaml.safe_load(fh)
