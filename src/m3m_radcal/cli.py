@@ -10,6 +10,7 @@ import typer
 from tqdm import tqdm
 
 from m3m_radcal.calibration import CalibrationMode, CalibrationResult, calibrate_image
+from m3m_radcal.export import export_uint16_batch
 from m3m_radcal.metadata import read_metadata, read_metadata_batch
 from m3m_radcal.panel import (
     PanelCapture,
@@ -249,6 +250,54 @@ def extract_panel_roi_cmd(
         f"Pixels used: {capture.n_pixels_used}  |  "
         f"Mean rel. refl.: {capture.mean_relative_reflectance:.5f}"
     )
+
+
+# ---------------------------------------------------------------------------
+# export-uint16
+# ---------------------------------------------------------------------------
+
+
+@app.command(name="export-uint16")
+def export_uint16_cmd(
+    input_dir: Path = typer.Argument(
+        ..., help="Directory of Float32 *_REFL.TIF calibrated images."
+    ),
+    output_dir: Path = typer.Argument(..., help="Output directory for UInt16 TIFFs."),
+    workers: int = typer.Option(
+        _DEFAULT_WORKERS, "--workers", help="Parallel worker threads."
+    ),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose logging."),
+) -> None:
+    """Convert Float32 reflectance TIFFs to UInt16 for WebODM compatibility.
+
+    Scales 0.0-1.0 -> 0-65535. Values outside [0, 1] are clipped.
+    NODATA is mapped to 0. Filenames, georeferencing, and XMP are preserved.
+
+    WARNING: This conversion is lossy (~0.0015% quantisation error).
+    Use only when your WebODM installation cannot accept Float32 inputs.
+    The Float32 outputs from 'calibrate' are the authoritative products.
+    """
+    _configure_logging(verbose)
+
+    if not input_dir.is_dir():
+        typer.echo(f"Error: {input_dir} is not a directory.", err=True)
+        raise typer.Exit(1)
+
+    typer.echo(
+        "WARNING: UInt16 export is lossy. Use Float32 outputs wherever possible.",
+        err=True,
+    )
+    typer.echo(f"Scanning {input_dir} for *_REFL.TIF files …")
+
+    succeeded, failed = export_uint16_batch(input_dir, output_dir, workers=workers)
+
+    if succeeded == 0 and failed == 0:
+        typer.echo("No *_REFL.TIF files found — nothing to do.", err=True)
+        raise typer.Exit(1)
+
+    typer.echo(f"Done: {succeeded} exported, {failed} failed.")
+    if failed:
+        raise typer.Exit(1)
 
 
 # ---------------------------------------------------------------------------

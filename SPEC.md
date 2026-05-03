@@ -544,6 +544,12 @@ Usage:
   m3m-radcal inspect <image_path>
     [--verbose / -v]
     # prints all parsed metadata for one image — useful for debugging
+
+  m3m-radcal export-uint16 <input_dir> <output_dir>
+    [--workers N]
+    [--verbose / -v]
+    # converts Float32 *_REFL.TIF files to UInt16 for WebODM compatibility
+    # see §5.11 for details
 ```
 
 **Implementation notes:**
@@ -551,6 +557,46 @@ Usage:
 - `--dry-run` does everything except writing output files — for sanity-checking before a long batch.
 - `--panel-pre DIR` and `--panel-post DIR` each take a **directory** containing panel TIFFs. The CLI discovers TIFFs in that directory that have a `<stem>_roi.json` sidecar alongside them (written by `extract-panel-roi`). One TIFF per band is expected; if multiple TIFFs exist for the same band, the last one in alphabetical order is used.
 - `extract-panel-roi` processes one image at a time (one band). Run it once per panel TIFF — i.e. four times per panel capture (G, R, RE, NIR), eight times total for a pre+post session.
+
+---
+
+### 5.11 `export.py`
+
+**Compatibility export — not part of the core calibration pipeline.**
+
+Converts Float32 reflectance GeoTIFFs produced by `calibrate` to UInt16 for
+downstream tools (specifically native Windows WebODM builds) that cannot accept
+Float32 input.
+
+```python
+def export_one_uint16(input_path: Path, output_path: Path) -> None:
+    """Convert one Float32 reflectance GeoTIFF to UInt16.
+
+    Scaling: clip to [0, 1], then multiply by 65535 and cast to uint16.
+    NODATA (-9999) maps to 0; output nodata is set to 0.
+    Preserves: CRS, transform, GCPs, XMP metadata, LZW compression.
+    """
+
+def export_uint16_batch(
+    input_dir: Path,
+    output_dir: Path,
+    workers: int = 4,
+) -> tuple[int, int]:
+    """Convert all *_REFL.TIF files in input_dir. Returns (succeeded, failed)."""
+```
+
+**Important constraints:**
+
+- This conversion is **lossy** — quantisation step is 1/65535 ≈ 0.0015%.
+  For vegetation science or precision agriculture, use the Float32 outputs.
+- The `calibrate` command always produces Float32. `export-uint16` is a
+  separate, optional post-processing step.
+- Input files must be `*_REFL.TIF` (the output of `calibrate`). Raw TIFFs
+  should never be passed to this command.
+- Values outside [0, 1] are clipped before scaling (calibration edge cases
+  near the panel or overexposed pixels). A debug log entry is not emitted per
+  pixel — clip silently.
+- Uses `ThreadPoolExecutor` (I/O-bound, not CPU-bound like calibration).
 
 ---
 
