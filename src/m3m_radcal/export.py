@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -42,7 +43,26 @@ def export_one_uint16(input_path: Path, output_path: Path) -> None:
         if xmp:
             dst.update_tags(ns="xml:XMP", **{"xml:XMP": xmp})
 
+    _copy_exif_gps(input_path, output_path)
     logger.debug("Exported UInt16: %s -> %s", input_path.name, output_path.name)
+
+
+def _copy_exif_gps(src: Path, dst: Path) -> None:
+    """Copy EXIF GPS IFD from src to dst via exiftool.
+
+    ODM reads GPS from the EXIF GPS IFD, not from XMP. Rasterio does not
+    copy EXIF IFDs when writing new TIFFs, so we transfer them explicitly.
+    Silently skips if exiftool is unavailable or src has no GPS tags.
+    """
+    try:
+        subprocess.run(
+            ["exiftool", "-TagsFromFile", str(src),
+             "-GPS:All", "-overwrite_original", str(dst)],
+            check=True,
+            capture_output=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        logger.warning("Could not copy EXIF GPS to %s", dst.name)
 
 
 def export_uint16_batch(

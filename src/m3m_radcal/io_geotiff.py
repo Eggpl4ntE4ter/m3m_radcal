@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +67,26 @@ def write_calibrated_image(
         if xmp_out:
             dst.update_tags(ns="xml:XMP", **{"xml:XMP": xmp_out})
 
+    _copy_exif_gps(source_path, output_path)
     logger.debug("Wrote calibrated GeoTIFF: %s", output_path)
+
+
+def _copy_exif_gps(src: Path, dst: Path) -> None:
+    """Copy EXIF GPS IFD from src to dst via exiftool.
+
+    ODM reads GPS from the EXIF GPS IFD, not from XMP. Rasterio does not
+    copy EXIF IFDs when writing new TIFFs, so we transfer them explicitly.
+    Silently skips if exiftool is unavailable or src has no GPS tags.
+    """
+    try:
+        subprocess.run(
+            ["exiftool", "-TagsFromFile", str(src),
+             "-GPS:All", "-overwrite_original", str(dst)],
+            check=True,
+            capture_output=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        logger.warning("Could not copy EXIF GPS from %s", src.name)
 
 
 def _inject_calibration_xmp(
