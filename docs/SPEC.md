@@ -841,3 +841,68 @@ Key decisions made during v1 implementation that diverged from or refined the or
 ---
 
 End of spec.
+
+---
+
+## 16. Deployment Notes
+
+Lessons learned during the first real-data validation (2025-08-01 Pulses flight,
+Vegreville AB). See `docs/VALIDATION.md` for measured reflectance values.
+
+### Float32 → UInt16 export
+
+Native Windows WebODM cannot ingest Float32 GeoTIFFs. Use the `export-uint16`
+subcommand before uploading:
+
+```
+m3m-radcal export-uint16 calibrated/ calibrated_uint16/
+```
+
+Docker WebODM handles Float32 directly — skip this step if using Docker.
+The conversion is lossy (~0.0015% quantisation error) and is for compatibility
+only; the Float32 outputs from `calibrate` remain the authoritative products.
+
+### WebODM band ordering
+
+WebODM assigns bands in alphabetical order by filename. For the `2_NIR_RE_R`
+folder, DJI filenames sort as: `MS_NIR` → `MS_R` → `MS_RE`, producing:
+
+| WebODM Band | Spectral band |
+|-------------|---------------|
+| Band 1      | NIR           |
+| Band 2      | Red           |
+| Band 3      | RedEdge       |
+
+Rename bands in QGIS after loading (Layer Properties → Symbology → Band labels),
+or use `m3m-radcal fix-band-order` to split the orthomosaic into named
+single-band GeoTIFFs.
+
+The updated `sort_for_odmt.bat` uses anchored glob patterns (`*_MS_NIR_REFL.TIF`
+etc.) and includes a post-sort verification step that warns if Green files end
+up in `2_NIR_RE_R/` before you upload.
+
+### fix-band-order utility
+
+If you already have a processed orthomosaic with scrambled bands:
+
+```
+m3m-radcal fix-band-order path/to/orthomosaic.tif
+```
+
+The command reads the band count, prompts for each band name, confirms the
+mapping, then writes one single-band GeoTIFF per band named
+`<stem>_<band_name>.tif`. Georeferencing is preserved.
+
+### EXIF GPS requirement
+
+WebODM reads GPS from the EXIF GPS IFD (tag 0x8825), not from XMP
+`drone-dji:GpsLatitude`. Rasterio does not copy EXIF IFDs when writing new
+TIFFs. Both `write_calibrated_image` (io_geotiff.py) and `export_one_uint16`
+(export.py) call exiftool after each write to transfer the GPS IFD from the
+source file. If exiftool is unavailable at runtime, a warning is logged and
+WebODM will fall back to bag-of-words feature matching with no geolocation.
+
+### Validation reference
+
+See `docs/VALIDATION.md` for the validation procedure and confirmed reflectance
+values from the 2025-08-01 flight.
