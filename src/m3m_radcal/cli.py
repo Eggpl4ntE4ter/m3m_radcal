@@ -10,7 +10,7 @@ import typer
 from tqdm import tqdm
 
 from m3m_radcal.calibration import CalibrationMode, CalibrationResult, calibrate_image
-from m3m_radcal.export import export_uint16_batch
+from m3m_radcal.export import export_uint16_batch, split_orthomosaic_bands
 from m3m_radcal.metadata import read_metadata, read_metadata_batch
 from m3m_radcal.panel import (
     PanelCapture,
@@ -298,6 +298,74 @@ def export_uint16_cmd(
     typer.echo(f"Done: {succeeded} exported, {failed} failed.")
     if failed:
         raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------------------
+# fix-band-order
+# ---------------------------------------------------------------------------
+
+
+@app.command(name="fix-band-order")
+def fix_band_order_cmd(
+    orthomosaic: Path = typer.Argument(
+        ..., help="Multi-band WebODM orthomosaic to split into named bands."
+    ),
+    output_dir: Path = typer.Option(
+        None,
+        "--output-dir",
+        "-o",
+        help="Output directory. Defaults to the same directory as the input.",
+    ),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose logging."),
+) -> None:
+    """Split a multi-band WebODM orthomosaic into named single-band GeoTIFFs.
+
+    Prompts for the name of each band (e.g. NIR, Red, RedEdge, Green), then
+    writes one file per band named <orthomosaic_stem>_<band_name>.tif.
+    Georeferencing (CRS, transform, nodata) is preserved in every output.
+
+    Example — fix a 3-band NIR/RE/R orthomosaic where bands arrived in
+    alphabetical order (NIR=1, R=2, RE=3):
+
+        m3m-radcal fix-band-order odm_orthophoto.tif
+
+        Band 1 name: NIR
+        Band 2 name: Red
+        Band 3 name: RedEdge
+    """
+    _configure_logging(verbose)
+
+    if not orthomosaic.exists():
+        typer.echo(f"Error: {orthomosaic} does not exist.", err=True)
+        raise typer.Exit(1)
+
+    import rasterio as _rio  # already a dep; local import avoids top-level cost
+
+    with _rio.open(orthomosaic) as src:
+        band_count = src.count
+
+    typer.echo(f"Orthomosaic: {orthomosaic.name}  ({band_count} band(s))")
+    typer.echo("")
+
+    band_names: list[str] = []
+    for i in range(1, band_count + 1):
+        name = typer.prompt(f"  Band {i} name (e.g. NIR, Red, RedEdge, Green)")
+        band_names.append(name.strip())
+
+    typer.echo("")
+    typer.echo("Mapping:")
+    out = output_dir or orthomosaic.parent
+    for i, name in enumerate(band_names, 1):
+        typer.echo(f"  Band {i}  ->  {orthomosaic.stem}_{name}.tif")
+
+    if not typer.confirm("\nProceed?"):
+        raise typer.Exit(0)
+
+    outputs = split_orthomosaic_bands(orthomosaic, band_names, out)
+
+    typer.echo(f"\nWrote {len(outputs)} file(s) to {out}:")
+    for p in outputs:
+        typer.echo(f"  {p.name}")
 
 
 # ---------------------------------------------------------------------------

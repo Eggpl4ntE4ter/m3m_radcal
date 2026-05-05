@@ -101,3 +101,44 @@ def export_uint16_batch(
                 failed += 1
 
     return succeeded, failed
+
+
+def split_orthomosaic_bands(
+    input_path: Path,
+    band_names: list[str],
+    output_dir: Path,
+) -> list[Path]:
+    """Split a multi-band orthomosaic into named single-band GeoTIFFs.
+
+    Each output file is named <input_stem>_<band_name>.tif and preserves the
+    CRS, transform, nodata, and compression of the source.
+
+    Args:
+        input_path: Multi-band GeoTIFF (e.g. a WebODM orthomosaic).
+        band_names: One name per band in band order (e.g. ["NIR", "Red", "RedEdge"]).
+        output_dir: Directory for output files (created if absent).
+
+    Raises:
+        ValueError: if len(band_names) != number of bands in the source file.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    with rasterio.open(input_path) as src:
+        if len(band_names) != src.count:
+            raise ValueError(
+                f"Provided {len(band_names)} band name(s) "
+                f"but orthomosaic has {src.count} band(s)"
+            )
+        profile = src.profile.copy()
+        profile.update(count=1, compress="lzw")
+
+        outputs: list[Path] = []
+        for band_idx, name in enumerate(band_names, start=1):
+            data = src.read(band_idx)
+            out_path = output_dir / f"{input_path.stem}_{name}.tif"
+            with rasterio.open(out_path, "w", **profile) as dst:
+                dst.write(data, 1)
+            logger.debug("Wrote band %d as %s", band_idx, out_path.name)
+            outputs.append(out_path)
+
+    return outputs

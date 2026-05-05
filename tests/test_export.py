@@ -12,6 +12,7 @@ from m3m_radcal.export import (
     SCALE_FACTOR,
     export_one_uint16,
     export_uint16_batch,
+    split_orthomosaic_bands,
 )
 
 _SHAPE = (32, 32)
@@ -209,3 +210,105 @@ class TestExportUint16Batch:
         succeeded, _failed = export_uint16_batch(input_dir, output_dir, workers=1)
         assert succeeded == 1
         assert not (output_dir / "img_raw.TIF").exists()
+
+
+# ---------------------------------------------------------------------------
+# split_orthomosaic_bands
+# ---------------------------------------------------------------------------
+
+
+def _write_multiband_tiff(
+    path: Path,
+    bands: int = 3,
+    crs: CRS | None = None,
+    transform: rasterio.transform.Affine | None = None,
+    nodata: float = -9999.0,
+) -> Path:
+    data = np.arange(1, bands + 1, dtype=np.float32).reshape(bands, 1, 1) * np.ones(
+        (bands, *_SHAPE), dtype=np.float32
+    )
+    kwargs: dict[str, object] = {
+        "driver": "GTiff",
+        "height": _SHAPE[0],
+        "width": _SHAPE[1],
+        "count": bands,
+        "dtype": "float32",
+        "nodata": nodata,
+    }
+    if crs is not None:
+        kwargs["crs"] = crs
+    if transform is not None:
+        kwargs["transform"] = transform
+    with rasterio.open(path, "w", **kwargs) as dst:
+        dst.write(data)
+    return path
+
+
+class TestSplitOrthomosaicBands:
+    def test_creates_one_file_per_band(self, tmp_path: Path) -> None:
+        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=3)
+        out = tmp_path / "out"
+        results = split_orthomosaic_bands(src, ["NIR", "Red", "RedEdge"], out)
+        assert len(results) == 3
+        assert all(p.exists() for p in results)
+
+    def test_output_filenames(self, tmp_path: Path) -> None:
+        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=3)
+        out = tmp_path / "out"
+        results = split_orthomosaic_bands(src, ["NIR", "Red", "RedEdge"], out)
+        names = [p.name for p in results]
+        assert names == ["ortho_NIR.tif", "ortho_Red.tif", "ortho_RedEdge.tif"]
+
+    def test_each_output_is_single_band(self, tmp_path: Path) -> None:
+        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=3)
+        out = tmp_path / "out"
+        for p in split_orthomosaic_bands(src, ["NIR", "Red", "RedEdge"], out):
+            with rasterio.open(p) as dst:
+                assert dst.count == 1
+
+    def test_pixel_values_match_source_bands(self, tmp_path: Path) -> None:
+        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=3)
+        out = tmp_path / "out"
+        results = split_orthomosaic_bands(src, ["NIR", "Red", "RedEdge"], out)
+        with rasterio.open(src) as s:
+            for i, p in enumerate(results, start=1):
+                with rasterio.open(p) as d:
+                    np.testing.assert_array_equal(d.read(1), s.read(i))
+
+    def test_crs_preserved(self, tmp_path: Path) -> None:
+        crs = CRS.from_epsg(4326)
+        tf = from_bounds(-1.0, -1.0, 1.0, 1.0, _SHAPE[1], _SHAPE[0])
+        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=2, crs=crs, transform=tf)
+        out = tmp_path / "out"
+        for p in split_orthomosaic_bands(src, ["NIR", "Red"], out):
+            with rasterio.open(p) as dst:
+                assert dst.crs == crs
+
+    def test_transform_preserved(self, tmp_path: Path) -> None:
+        crs = CRS.from_epsg(32612)
+        tf = from_bounds(300000.0, 5000000.0, 300100.0, 5000100.0, _SHAPE[1], _SHAPE[0])
+        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=2, crs=crs, transform=tf)
+        out = tmp_path / "out"
+        for p in split_orthomosaic_bands(src, ["NIR", "Red"], out):
+            with rasterio.open(p) as dst:
+                assert dst.transform == tf
+
+    def test_nodata_preserved(self, tmp_path: Path) -> None:
+        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=2, nodata=-9999.0)
+        out = tmp_path / "out"
+        for p in split_orthomosaic_bands(src, ["NIR", "Red"], out):
+            with rasterio.open(p) as dst:
+                assert dst.nodata == -9999.0
+
+    def test_creates_output_directory(self, tmp_path: Path) -> None:
+        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=2)
+        out = tmp_path / "a" / "b" / "out"
+        split_orthomosaic_bands(src, ["NIR", "Red"], out)
+        assert out.is_dir()
+
+    def test_wrong_band_count_raises(self, tmp_path: Path) -> None:
+        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=3)
+        out = tmp_path / "out"
+        import pytest
+        with pytest.raises(ValueError, match="3 band"):
+            split_orthomosaic_bands(src, ["NIR", "Red"], out)
