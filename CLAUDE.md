@@ -5,11 +5,11 @@ This file gives Claude Code persistent context for working on this project. Clau
 ## Project summary
 A Python CLI tool that converts raw DJI Mavic 3M multispectral TIFFs into surface reflectance GeoTIFFs ready for WebODM orthomosaic processing. Calibration uses DJI's documented per-image math plus a Sentera Calibrated Reflectance Panel for absolute scaling.
 
-The full specification is in `SPEC.md`. Read it before making non-trivial changes.
+The full specification is in `docs/SPEC.md`. Read it before making non-trivial changes.
 
 ## Working principles
 
-**Read the spec first.** `SPEC.md` is authoritative. If something seems wrong in the spec, raise it as a question rather than silently deviating. Many decisions in the spec exist for a reason that may not be obvious.
+**Read the spec first.** `docs/SPEC.md` is authoritative. If something seems wrong in the spec, raise it as a question rather than silently deviating. Many decisions in the spec exist for a reason that may not be obvious.
 
 **Cite DJI guide equations in code.** Every formula in `calibration.py`, `vignette.py`, `exposure.py`, `irradiance.py` should have a comment like `# DJI Eq. 9` linking to the equation number in the Mavic 3M Image Processing Guide. This makes verification straightforward.
 
@@ -47,7 +47,7 @@ The full specification is in `SPEC.md`. Read it before making non-trivial change
 ## Pitfalls to avoid
 
 1. **Do not use EXIF `ExposureTime` (it's in seconds).** Use XMP `drone-dji:ExposureTime` (microseconds). They differ by 1e6×.
-2. **Do not assume vignetting polynomial sign convention.** Verify by visual inspection. The DJI guide is authoritative but real metadata can have surprising sign conventions (see SPEC.md §10 open question 1).
+2. **Do not assume vignetting polynomial sign convention.** Verify by visual inspection. The DJI guide is authoritative but real metadata can have surprising sign conventions (see docs/SPEC.md §10 open question 1).
 3. **Do not modify input files.** Inputs are read-only. All outputs go to a separate directory.
 4. **Do not skip pre/post panel captures in `panel-only` or `hybrid` modes.** They are required. Fail loudly with a clear error message if they're missing.
 5. **Do not claim the M3M produces absolute reflectance from DLS2 alone.** It produces relative values. The community has observed this (1-3% reflectance for vegetation when using DLS-only). Panel correction is required for absolute reflectance.
@@ -76,7 +76,7 @@ The full specification is in `SPEC.md`. Read it before making non-trivial change
 
 ## When confused, do this
 
-1. Re-read the relevant section of `SPEC.md`.
+1. Re-read the relevant section of `docs/SPEC.md`.
 2. Read the DJI Image Processing Guide section for the relevant equation.
 3. If still unclear, look at OpenDroneMap's `multispectral.py` for how they handle it.
 4. If still unclear, ask Theodore in chat with a specific question and the relevant context.
