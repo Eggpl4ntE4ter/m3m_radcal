@@ -369,6 +369,30 @@ def fix_band_order_cmd(
 
 
 # ---------------------------------------------------------------------------
+# gui
+# ---------------------------------------------------------------------------
+
+
+@app.command()
+def gui(
+    no_browser: bool = typer.Option(
+        False, "--no-browser", help="Don't open a browser window automatically."
+    ),
+) -> None:
+    """Launch the Gradio desktop GUI."""
+    try:
+        from m3m_radcal.gui import launch
+    except ImportError as exc:
+        typer.echo(
+            f"Error: could not import Gradio ({exc}).\n"
+            "Install it with:  pip install gradio>=4.20",
+            err=True,
+        )
+        raise typer.Exit(1) from exc
+    launch(open_browser=not no_browser)
+
+
+# ---------------------------------------------------------------------------
 # inspect
 # ---------------------------------------------------------------------------
 
