@@ -15,6 +15,7 @@ dependencies = [
     "matplotlib>=3.8",
     "tqdm>=4.66",
     "gradio>=4.20",
+    "fpdf2>=2.7",
 ]
 
 [project.optional-dependencies]
@@ -59,7 +60,7 @@ strict = true
 files = ["src/"]
 
 [[tool.mypy.overrides]]
-module = ["exiftool.*", "rasterio.*", "matplotlib.*", "yaml.*", "tqdm.*", "typer.*", "gradio.*"]
+module = ["exiftool.*", "rasterio.*", "matplotlib.*", "yaml.*", "tqdm.*", "typer.*", "gradio.*", "fpdf.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

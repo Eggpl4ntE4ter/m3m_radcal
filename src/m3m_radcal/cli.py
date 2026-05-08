@@ -212,10 +212,21 @@ def calibrate(
         f"Done: {len(results)} succeeded, {errors} failed, {suspect} attitude-suspect."
     )
     if qa_report is not None:
-        typer.echo(
-            f"Note: QA report ({qa_report}) will be written by qa.py"
-            " (not yet implemented)."
-        )
+        typer.echo(f"Generating QA report → {qa_report}")
+        try:
+            from m3m_radcal.qa import generate_qa_report
+            generate_qa_report(
+                calibrated_dir=output_dir,
+                output_path=qa_report,
+                results=results,
+                panel_certificate=certificate,
+                pre_captures=pre_captures,
+                post_captures=post_captures,
+                mode=mode,
+            )
+            typer.echo(f"QA report saved: {qa_report}")
+        except Exception as exc:
+            typer.echo(f"Warning: QA report failed: {exc}", err=True)
 
 
 # ---------------------------------------------------------------------------
@@ -366,6 +377,85 @@ def fix_band_order_cmd(
     typer.echo(f"\nWrote {len(outputs)} file(s) to {out}:")
     for p in outputs:
         typer.echo(f"  {p.name}")
+
+
+# ---------------------------------------------------------------------------
+# qa
+# ---------------------------------------------------------------------------
+
+
+@app.command()
+def qa(
+    calibrated_dir: Path = typer.Argument(
+        ..., help="Directory of *_REFL.TIF calibrated images to assess."
+    ),
+    output: Path = typer.Option(
+        Path("qa_report.pdf"), "--output", "-o", help="Output PDF path."
+    ),
+    panel_config: Path | None = typer.Option(
+        None, "--panel-config", help="Panel certificate YAML (optional)."
+    ),
+    panel_pre: Path | None = typer.Option(
+        None, "--panel-pre", help="Pre-flight panel folder (optional)."
+    ),
+    panel_post: Path | None = typer.Option(
+        None, "--panel-post", help="Post-flight panel folder (optional)."
+    ),
+    mode: CalibrationMode = typer.Option(
+        CalibrationMode.HYBRID, "--mode", help="Calibration mode used."
+    ),
+    sample_every: int = typer.Option(
+        5, "--sample-every", help="Sample every N-th TIFF for histograms."
+    ),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+) -> None:
+    """Generate a QA PDF report for a calibrated image directory."""
+    _configure_logging(verbose)
+
+    if not calibrated_dir.is_dir():
+        typer.echo(f"Error: {calibrated_dir} is not a directory.", err=True)
+        raise typer.Exit(1)
+
+    from m3m_radcal.qa import generate_qa_report
+
+    certificate: PanelCertificate | None = None
+    if panel_config is not None:
+        try:
+            certificate = PanelCertificate.from_yaml(panel_config)
+        except Exception as exc:
+            typer.echo(f"Error loading panel config: {exc}", err=True)
+            raise typer.Exit(1) from exc
+
+    pre_captures: dict[str, PanelCapture] = {}
+    post_captures: dict[str, PanelCapture] = {}
+    if panel_pre is not None:
+        try:
+            pre_captures = _load_panel_captures(panel_pre)
+        except Exception as exc:
+            typer.echo(f"Error loading pre-flight panel: {exc}", err=True)
+            raise typer.Exit(1) from exc
+    if panel_post is not None:
+        try:
+            post_captures = _load_panel_captures(panel_post)
+        except Exception as exc:
+            typer.echo(f"Error loading post-flight panel: {exc}", err=True)
+            raise typer.Exit(1) from exc
+
+    typer.echo(f"Generating QA report → {output}")
+    try:
+        generate_qa_report(
+            calibrated_dir=calibrated_dir,
+            output_path=output,
+            panel_certificate=certificate,
+            pre_captures=pre_captures,
+            post_captures=post_captures,
+            mode=mode,
+            sample_every=sample_every,
+        )
+        typer.echo(f"Done: {output}")
+    except Exception as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
 
 
 # ---------------------------------------------------------------------------

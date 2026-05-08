@@ -13,7 +13,7 @@ from typing import Generator
 
 import gradio as gr
 
-from m3m_radcal.calibration import CalibrationMode, calibrate_image
+from m3m_radcal.calibration import CalibrationMode, CalibrationResult, calibrate_image
 from m3m_radcal.exceptions import CalibrationError
 from m3m_radcal.export import export_one_uint16
 from m3m_radcal.metadata import read_metadata_batch
@@ -185,14 +185,19 @@ def _run_calibration(
     panel_post_str: str,
     mode_str: str,
     progress: gr.Progress = gr.Progress(track_tqdm=False),
-) -> Generator[tuple[str, str], None, None]:
-    """Calibrate a flight directory; yields (status, log) updates."""
+) -> Generator[tuple[str, str, list[CalibrationResult]], None, None]:
+    """Calibrate a flight directory; yields (status, log, results) updates.
+
+    The third output feeds a gr.State so the QA button has access to the
+    CalibrationResult objects without re-running the pipeline.
+    """
 
     log_lines: list[str] = []
+    _empty: list[CalibrationResult] = []
 
-    def add(msg: str) -> tuple[str, str]:
+    def add(msg: str) -> tuple[str, str, list[CalibrationResult]]:
         log_lines.append(msg)
-        return msg, "\n".join(log_lines)
+        return msg, "\n".join(log_lines), _empty
 
     progress(0, desc="Validating…")
     for label, val in [
@@ -287,6 +292,7 @@ def _run_calibration(
     yield add(f"Processing {len(work)} image(s) with mode={mode.value}…\n")
 
     # --- calibrate ---
+    cal_results: list[CalibrationResult] = []
     succeeded = 0
     failed = 0
     total = len(work)
@@ -294,7 +300,7 @@ def _run_calibration(
     for i, (raw_path, out_path, pre, post) in enumerate(work):
         progress(0.10 + 0.85 * (i / total), desc=f"Calibrating {i + 1}/{total}…")
         try:
-            calibrate_image(
+            result = calibrate_image(
                 raw_image_path=raw_path,
                 output_path=out_path,
                 mode=mode,
@@ -302,6 +308,7 @@ def _run_calibration(
                 panel_pre=pre,
                 panel_post=post,
             )
+            cal_results.append(result)
             log_lines.append(f"  ✓  [{i + 1:>{len(str(total))}}/{total}]  {raw_path.name}")
             succeeded += 1
         except Exception as exc:
@@ -310,12 +317,80 @@ def _run_calibration(
             )
             failed += 1
 
-        yield f"Calibrating… {i + 1}/{total}", "\n".join(log_lines)
+        yield f"Calibrating… {i + 1}/{total}", "\n".join(log_lines), _empty
 
     progress(1.0, desc="Complete")
     summary = f"\n✓  Complete — {succeeded} succeeded, {failed} failed."
     log_lines.append(summary)
-    yield summary, "\n".join(log_lines)
+    yield summary, "\n".join(log_lines), cal_results
+
+
+# ---------------------------------------------------------------------------
+# QA report runner
+# ---------------------------------------------------------------------------
+
+
+def _run_qa(
+    output_dir_str: str,
+    panel_pre_str: str,
+    panel_post_str: str,
+    mode_str: str,
+    cal_results: list[CalibrationResult],
+    progress: gr.Progress = gr.Progress(track_tqdm=False),
+) -> Generator[tuple[str, str], None, None]:
+    """Generate a QA PDF report; yields (status, log) updates."""
+
+    log_lines: list[str] = []
+
+    def add(msg: str) -> tuple[str, str]:
+        log_lines.append(msg)
+        return msg, "\n".join(log_lines)
+
+    if not output_dir_str.strip():
+        yield add("❌  Output directory is required (run calibration first).")
+        return
+
+    calibrated_dir = Path(output_dir_str.strip())
+    if not calibrated_dir.is_dir():
+        yield add(f"❌  Directory not found:\n    {calibrated_dir}")
+        return
+
+    mode_map: dict[str, CalibrationMode] = {
+        "Hybrid": CalibrationMode.HYBRID,
+        "Panel-only": CalibrationMode.PANEL_ONLY,
+        "DLS2-only": CalibrationMode.DLS_ONLY,
+    }
+    mode = mode_map.get(mode_str, CalibrationMode.HYBRID)
+    needs_panel = mode in (CalibrationMode.HYBRID, CalibrationMode.PANEL_ONLY)
+
+    pre_captures: dict[str, PanelCapture] = {}
+    post_captures: dict[str, PanelCapture] = {}
+    if needs_panel and panel_pre_str.strip() and panel_post_str.strip():
+        try:
+            pre_captures = _load_panel_dir(Path(panel_pre_str.strip()))
+            post_captures = _load_panel_dir(Path(panel_post_str.strip()))
+        except Exception as exc:
+            yield add(f"⚠  Could not load panel captures: {exc}")
+
+    report_path = calibrated_dir / "qa_report.pdf"
+    yield add(f"Generating QA report → {report_path}\nThis may take up to 30 seconds…")
+    progress(0.1, desc="Sampling images…")
+
+    try:
+        from m3m_radcal.qa import generate_qa_report
+        generate_qa_report(
+            calibrated_dir=calibrated_dir,
+            output_path=report_path,
+            results=cal_results or None,
+            panel_certificate=_BUILTIN_PANEL if needs_panel else None,
+            pre_captures=pre_captures,
+            post_captures=post_captures,
+            mode=mode,
+        )
+        progress(1.0, desc="Done")
+        yield add(f"✓  Report saved:\n    {report_path}")
+    except Exception as exc:
+        yield add(f"❌  QA report failed: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -494,6 +569,9 @@ def _calibrate_tab() -> None:
         label="Log", lines=14, max_lines=30, interactive=False, autoscroll=True
     )
 
+    # Stores CalibrationResult objects between calibration and QA runs
+    cal_results_state: gr.State = gr.State([])
+
     calibrate_btn.click(
         fn=_run_calibration,
         inputs=[
@@ -503,7 +581,32 @@ def _calibrate_tab() -> None:
             panel_post_box,
             mode_radio,
         ],
-        outputs=[cal_status_box, cal_log_box],
+        outputs=[cal_status_box, cal_log_box, cal_results_state],
+    )
+
+    # QA report section
+    gr.Markdown("### Generate QA Report")
+    gr.Markdown(
+        "Run after calibration to produce a PDF quality report "
+        "(reflectance distributions, panel validation, summary statistics). "
+        "Report is saved as `qa_report.pdf` inside the output directory."
+    )
+    qa_btn = gr.Button("Generate QA Report", size="md")
+    qa_status_box = gr.Textbox(label="QA status", interactive=False, lines=1)
+    qa_log_box = gr.Textbox(
+        label="QA log", lines=6, max_lines=12, interactive=False, autoscroll=True
+    )
+
+    qa_btn.click(
+        fn=_run_qa,
+        inputs=[
+            output_dir_box,
+            panel_pre_box,
+            panel_post_box,
+            mode_radio,
+            cal_results_state,
+        ],
+        outputs=[qa_status_box, qa_log_box],
     )
 
 
