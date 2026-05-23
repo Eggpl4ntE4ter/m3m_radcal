@@ -75,6 +75,41 @@ Run `m3m-radcal --help` for all commands and options.
 
 ---
 
+## Building the standalone .exe (no Python required for end users)
+
+Creates `dist\M3M_RadCal.exe` — a single file that bundles the GUI, all
+dependencies, and exiftool. End users double-click it; no Python needed.
+
+**Prerequisites (build machine only):**
+- Python 3.12+ with the package installed (`pip install -e .`)
+- Internet access on first build (downloads exiftool ~5 MB automatically)
+
+**One command to build:**
+
+```bat
+build_exe.bat
+```
+
+That's it. The script handles everything:
+1. Installs PyInstaller
+2. Downloads and bundles exiftool
+3. Generates the app icon
+4. Builds `dist\M3M_RadCal.exe` (~200–250 MB, takes 3–8 min)
+
+Test it: `dist\M3M_RadCal.exe`
+
+**Optional installer** (adds Start Menu + desktop shortcut):
+1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) (free)
+2. Run: `"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss`
+3. Output: `installer_output\M3M_RadCal_Setup_v0.1.0.exe`
+
+For full build/test/release details see:
+- `docs/TESTING_STANDALONE.md` — what to verify before distributing
+- `docs/RELEASE_PROCESS.md` — step-by-step GitHub release process
+- `docs/INSTALLATION_STANDALONE.md` — end-user installation guide
+
+---
+
 ## Validation data
 
 Flight data (`m3m_validation/`) is not included in this repository — add it manually on each machine. Only `tests/data/` (small reference images used by the test suite) is version-controlled.

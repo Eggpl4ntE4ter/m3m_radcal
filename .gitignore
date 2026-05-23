@@ -25,6 +25,11 @@ Thumbs.db
 *.log
 *.tmp
 
+# Standalone exe build artifacts (downloaded/generated at build time)
+exiftool.exe
+installer_output/
+qa_test.pdf
+
 # Claude Code local session files
 .claude/
 .coverage
