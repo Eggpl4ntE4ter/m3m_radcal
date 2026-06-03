@@ -155,12 +155,18 @@ m3m_radcal/
 ├── pyproject.toml
 ├── README.md
 ├── CLAUDE.md                           # project conventions for Claude Code
-├── SPEC.md                             # this document
+├── docs/
+│   ├── SPEC.md                         # this document
+│   ├── VALIDATION.md                   # validation procedure and results
+│   ├── INSTALLATION_STANDALONE.md      # end-user install guide (standalone exe)
+│   ├── RELEASE_PROCESS.md              # step-by-step GitHub release process
+│   └── TESTING_STANDALONE.md           # pre-distribution test checklist
 ├── config/
 │   ├── sentera_panel_default.yaml      # template — user copies and edits
 │   └── m3m_bands.yaml                  # band metadata (read-only reference)
 ├── src/m3m_radcal/
 │   ├── __init__.py
+│   ├── exceptions.py                   # domain exception types (MetadataError, CalibrationError)
 │   ├── metadata.py                     # XMP/EXIF parsing → ImageMetadata dataclass
 │   ├── vignette.py                     # vignetting correction (DJI Eq. 7–8)
 │   ├── exposure.py                     # black level, exposure, gain (DJI Eq. 9)
@@ -169,7 +175,9 @@ m3m_radcal/
 │   ├── calibration.py                  # orchestrator: ties steps together per mode
 │   ├── interpolation.py                # time-based ρ interpolation
 │   ├── io_geotiff.py                   # reading raw TIFF, writing calibrated TIFF
-│   ├── qa.py                           # per-image diagnostics, QA report
+│   ├── export.py                       # Float32 → UInt16 compatibility export (§5.11)
+│   ├── qa.py                           # QA PDF report generation (§5.9)
+│   ├── gui.py                          # Gradio desktop GUI (launched by `m3m-radcal gui`)
 │   └── cli.py                          # Typer-based CLI entry point
 ├── tests/
 │   ├── conftest.py                     # fixtures including paths to sample data
@@ -180,8 +188,9 @@ m3m_radcal/
 │   ├── test_panel.py
 │   ├── test_calibration.py
 │   └── data/                           # small sample images for unit tests
-└── docs/
-    └── workflow.md                     # end-user workflow doc
+├── build_exe.bat                       # one-command Windows standalone exe builder
+├── installer.iss                       # Inno Setup 6 installer script
+└── m3m_radcal.spec                     # PyInstaller spec file
 ```
 
 ---
@@ -501,22 +510,36 @@ def write_calibrated_image(
 
 ### 5.9 `qa.py`
 
-Generates a per-flight QA report.
+Generates a per-flight QA report as a multi-page PDF (using `fpdf2` + `matplotlib`).
 
 ```python
 def generate_qa_report(
-    calibration_results: list[CalibrationResult],
+    calibrated_dir: Path,
     output_path: Path,
-) -> None:
-    """Write a Markdown + PNG-figures QA report.
+    *,
+    results: list[CalibrationResult] | None = None,
+    panel_certificate: PanelCertificate | None = None,
+    pre_captures: dict[str, PanelCapture] | None = None,
+    post_captures: dict[str, PanelCapture] | None = None,
+    mode: CalibrationMode = CalibrationMode.HYBRID,
+    sample_every: int = 5,
+) -> Path:
+    """Generate a QA PDF report for a calibration run.
 
-    Includes:
-      - Per-band histograms of mean reflectance across all images
-      - DLS2 irradiance time series (full flight)
-      - Aircraft attitude vs. time, with suspect-attitude flags
-      - ρ values used (interpolation curve)
-      - Pre/post panel residuals (% drift in ρ)
-      - List of any flagged images with reasons
+    Can be called from code (pass results directly) or by the `qa` CLI command
+    (which infers stats from the TIFFs on disk when results are not available).
+
+    PDF contents (implemented pages):
+      Page 1 – Summary: flight date, image count, band counts, flagged images,
+               attitude-suspect count, calibration mode, panel serial
+      Page 2 – Reflectance distributions: per-band histograms sampled from
+               calibrated TIFFs; pct of pixels outside [0, 1] flagged red/yellow
+      Page 3 – Panel validation: pre/post ρ comparison per band, drift %, and
+               the panel ROI mean-vs-certificate scatter plot
+
+    Placeholder pages (deferred to v2):
+      Page 4 – Spatial coverage map
+      Page 5 – Temporal consistency (ρ interpolation curve, DLS2 time series)
     """
 ```
 
@@ -550,6 +573,26 @@ Usage:
     [--verbose / -v]
     # converts Float32 *_REFL.TIF files to UInt16 for WebODM compatibility
     # see §5.11 for details
+
+  m3m-radcal fix-band-order <orthomosaic>
+    [--output-dir / -o DIR]
+    [--verbose / -v]
+    # splits a multi-band WebODM orthomosaic into named single-band GeoTIFFs
+    # prompts interactively for band names; see §16 for context
+
+  m3m-radcal qa <calibrated_dir>
+    [--output / -o PATH]          # default: qa_report.pdf
+    [--panel-config PATH]
+    [--panel-pre DIR]
+    [--panel-post DIR]
+    [--mode {panel-only,dls-only,hybrid}]
+    [--sample-every N]            # sample every N-th TIFF (default 5)
+    [--verbose / -v]
+    # generates a multi-page PDF QA report; see §5.9 for report contents
+
+  m3m-radcal gui
+    [--no-browser]
+    # launches the Gradio desktop GUI; see §5.12 for details
 ```
 
 **Implementation notes:**
@@ -597,6 +640,26 @@ def export_uint16_batch(
   near the panel or overexposed pixels). A debug log entry is not emitted per
   pixel — clip silently.
 - Uses `ThreadPoolExecutor` (I/O-bound, not CPU-bound like calibration).
+
+---
+
+### 5.12 `gui.py`
+
+**Gradio desktop GUI — a point-and-click wrapper around the CLI.**
+
+Launched via `m3m-radcal gui` or by double-clicking the standalone `.exe`. Exposes the `calibrate`, `export-uint16`, and `qa` workflows as tabbed Gradio interfaces. All processing is delegated to the same Python functions used by the CLI — the GUI adds no calibration logic of its own.
+
+```python
+def launch(open_browser: bool = True) -> None:
+    """Build and launch the Gradio app.
+
+    Blocks until the user closes the browser tab / kills the process.
+    open_browser=False suppresses auto-launch (used by the standalone exe
+    which manages its own browser window).
+    """
+```
+
+The standalone exe bundles this GUI together with all dependencies and a copy of `exiftool.exe` so end users need no Python installation. See `build_exe.bat`, `docs/INSTALLATION_STANDALONE.md`, and `docs/RELEASE_PROCESS.md` for build and distribution details.
 
 ---
 
@@ -764,6 +827,8 @@ dependencies = [
     "typer>=0.12",
     "pyyaml>=6.0",
     "matplotlib>=3.8",      # for interactive ROI selection and QA plots
+    "fpdf2>=2.7",           # for PDF QA report generation (qa.py)
+    "gradio>=4.20",         # for desktop GUI (gui.py / m3m-radcal gui)
     "tqdm>=4.66",           # progress bars for batch
 ]
 
@@ -793,7 +858,9 @@ Build and validate one module at a time. Don't try to write the whole thing then
 7. `interpolation.py` + tests.
 8. `calibration.py` — orchestrator, ties it all together.
 9. `cli.py` — Typer wrapper.
-10. `qa.py` — the polish step. Don't build until everything else works.
+10. `export.py` — UInt16 compatibility export; add `export-uint16` and `fix-band-order` CLI commands.
+11. `qa.py` — PDF QA report; add standalone `qa` CLI command.
+12. `gui.py` — Gradio desktop GUI; add `gui` CLI command.
 
 After each module is done, commit to git. After steps 5 and 8, run a manual visual validation in QGIS.
 

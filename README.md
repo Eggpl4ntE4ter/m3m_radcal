@@ -1,6 +1,6 @@
 # m3m_radcal
 
-**Status**: Active development | Tests: 204/204 passing
+**Status**: Active development | Tests: 231/231 passing
 
 Converts raw DJI Mavic 3M multispectral TIFFs into surface reflectance GeoTIFFs ready for WebODM/OpenDroneMap orthomosaic processing.
 
@@ -49,10 +49,18 @@ python -m pytest            # verify installation (should show 204 passing)
 ### Basic workflow (Docker WebODM or post-processing in QGIS/Python)
 
 ```bash
+# 0. Draw panel ROIs once per panel session (interactive, 8 images total)
+m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_G.TIF
+m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_R.TIF
+m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_RE.TIF
+m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_NIR.TIF
+# repeat for panel-post/
+
 # 1. Calibrate raw images to reflectance
 m3m-radcal calibrate raw/ calibrated/ \
   --panel-config panel.yaml \
-  --panel-rois panel_rois.json
+  --panel-pre  raw_panels/panel-pre/ \
+  --panel-post raw_panels/panel-post/
 
 # 2. Upload calibrated/*.TIF to WebODM with radiometric-calibration: none
 ```
@@ -63,7 +71,8 @@ m3m-radcal calibrate raw/ calibrated/ \
 # 1. Calibrate as above
 m3m-radcal calibrate raw/ calibrated/ \
   --panel-config panel.yaml \
-  --panel-rois panel_rois.json
+  --panel-pre  raw_panels/panel-pre/ \
+  --panel-post raw_panels/panel-post/
 
 # 2. Convert to UInt16 (native Windows WebODM limitation)
 m3m-radcal export-uint16 calibrated/ calibrated_uint16/

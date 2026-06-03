@@ -16,8 +16,6 @@
 
 ## Future enhancements (not blocking analysis)
 
-- **qa.py** (§12 step 10): automated per-image quality report flagging
-  attitude-suspect captures, out-of-range reflectance, and missing panel frames.
 - **Docker WebODM instructions**: add to README so the UInt16 conversion step
   can be skipped entirely.
 - **Automated panel ROI extraction**: replace manual `extract-panel-roi` clicks
