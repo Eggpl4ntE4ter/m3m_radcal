@@ -62,8 +62,6 @@ _REFL_MIN = 0.0
 _REFL_MAX = 1.0
 _RED_OUTLIER_PCT  = 10.0   # >10 % pixels outside 0-1 → red flag
 _YELLOW_OUTLIER_PCT = 5.0  # 5-10 % → yellow flag
-_PANEL_RED    = 0.05        # rho pre/post diff > 5 % → red
-_PANEL_YELLOW = 0.02        # rho pre/post diff 2-5 % → yellow
 
 
 # ---------------------------------------------------------------------------
@@ -262,27 +260,28 @@ def _read_calibrated_panel_mean(
 
 
 @dataclass
-class _FinalPanelEntry:
+class _CorrectedPanelEntry:
     band: str
     cert_val: float
-    final_val: float
-    delta: float
-    source: str  # "calibrated TIFF" or "estimated (cross-val)"
+    pre_corrected: float | None
+    post_corrected: float | None
+    source: str  # "calibrated TIFF" or "cross-val"
 
 
-def _compute_final_panel_entries(stats: QAStats) -> list[_FinalPanelEntry]:
-    """Compute final calibrated panel reflectance per band.
+def _compute_corrected_per_panel(stats: QAStats) -> list[_CorrectedPanelEntry]:
+    """Compute corrected panel reflectance per band for pre- and post-flight separately.
 
-    Tries calibrated TIFFs first (direct pixel read from output).
-    Falls back to cross-validation: apply pre-flight rho to post measurement
-    and vice versa, then average.  The cross-val value equals cert exactly
-    when pre == post, and diverges proportionally to illumination change.
+    Tries calibrated TIFFs first (direct pixel read from output files).
+    Falls back to cross-validation when TIFFs are unavailable:
+      pre corrected with post's rho, post corrected with pre's rho.
+    Cross-val values diverge from cert in proportion to illumination change
+    between the two panel captures; they equal cert exactly when pre == post.
     """
     if not stats.panel_certificate:
         return []
 
     cert = stats.panel_certificate
-    entries: list[_FinalPanelEntry] = []
+    entries: list[_CorrectedPanelEntry] = []
 
     for band in _BAND_ORDER:
         cert_val = cert.reflectance.get(band)
@@ -291,34 +290,32 @@ def _compute_final_panel_entries(stats: QAStats) -> list[_FinalPanelEntry]:
         if cert_val is None or (pre_cap is None and post_cap is None):
             continue
 
-        # Try calibrated TIFFs
-        cal_means: list[float] = []
-        for cap in filter(None, [pre_cap, post_cap]):
-            m = _read_calibrated_panel_mean(cap, stats.calibrated_dir)
-            if m is not None:
-                cal_means.append(m)
+        pre_corr: float | None = None
+        post_corr: float | None = None
 
-        if cal_means:
-            final_val = float(np.mean(cal_means))
+        if pre_cap is not None:
+            pre_corr = _read_calibrated_panel_mean(pre_cap, stats.calibrated_dir)
+        if post_cap is not None:
+            post_corr = _read_calibrated_panel_mean(post_cap, stats.calibrated_dir)
+
+        if pre_corr is not None or post_corr is not None:
             source = "calibrated TIFF"
         elif pre_cap and post_cap:
-            # Cross-validation: cert * pre/post and cert * post/pre, averaged.
-            # Non-circular; equals cert when pre_mean == post_mean.
+            # Cross-validation: apply the OTHER capture's rho.
+            # Non-circular — pre_rel * rho_post != cert unless pre_rel == post_rel.
             rho_pre = cert_val / pre_cap.mean_relative_reflectance
             rho_post = cert_val / post_cap.mean_relative_reflectance
-            final_val = 0.5 * (
-                pre_cap.mean_relative_reflectance * rho_post
-                + post_cap.mean_relative_reflectance * rho_pre
-            )
-            source = "estimated (cross-val)"
+            pre_corr = pre_cap.mean_relative_reflectance * rho_post
+            post_corr = post_cap.mean_relative_reflectance * rho_pre
+            source = "cross-val"
         else:
-            continue  # single capture only  - cannot cross-validate
+            continue  # single capture only — cannot cross-validate
 
-        entries.append(_FinalPanelEntry(
+        entries.append(_CorrectedPanelEntry(
             band=band,
             cert_val=cert_val,
-            final_val=final_val,
-            delta=abs(final_val - cert_val),
+            pre_corrected=pre_corr,
+            post_corrected=post_corr,
             source=source,
         ))
 
@@ -627,294 +624,141 @@ def _page3_panel(pdf: _PDF, stats: QAStats) -> None:
         )
         return
 
-    cert = stats.panel_certificate
-    pre  = stats.pre_captures
-    post = stats.post_captures
-
-    if not pre and not post:
+    if not stats.pre_captures and not stats.post_captures:
         pdf.set_font("Helvetica", style="I", size=10)
         pdf.set_text_color(120, 120, 120)
         pdf.multi_cell(0, 6, "No panel capture data available for validation.")
         return
 
-    # --- Table ---
-    _section_header(pdf, "Panel Consistency  (pre-flight vs post-flight)")
+    entries = _compute_corrected_per_panel(stats)
+    if not entries:
+        pdf.set_font("Helvetica", style="I", size=9)
+        pdf.set_text_color(120, 120, 120)
+        pdf.multi_cell(0, 6, "Insufficient data for panel validation.")
+        return
+
+    from_tiffs = entries[0].source == "calibrated TIFF"
+
+    # --- Table: corrected reflectance vs. certificate ---
+    _section_header(pdf, "Corrected Panel Reflectance vs. Certificate")
     pdf.ln(1)
 
-    col_widths = [30, 32, 32, 32, 28, 28]
-    headers    = ["Band", "Cert. value", "Pre mean_rel", "Post mean_rel", "Abs diff", "Status"]
-    aligns     = ["L",    "R",          "R",           "R",            "R",        "C"]
-
+    col_w = [28, 26, 30, 26, 30, 26, 22]
+    hdrs  = ["Band", "Cert", "Pre corr.", "Pre err", "Post corr.", "Post err", "Status"]
+    alns  = ["L",    "R",   "R",         "R",       "R",          "R",        "C"]
     pdf.set_fill_color(190, 200, 225)
     pdf.set_font("Helvetica", style="B", size=8)
-    for w, h_txt, align in zip(col_widths, headers, aligns):
+    for w, h_txt, align in zip(col_w, hdrs, alns):
         pdf.cell(w, 7, h_txt, border=1, fill=True,
                  new_x=XPos.RIGHT, new_y=YPos.TOP, align=align)
     pdf.ln()
 
     pdf.set_font("Helvetica", size=8)
-    for band in _BAND_ORDER:
-        pre_cap  = pre.get(band)
-        post_cap = post.get(band)
-        cert_val = cert.reflectance.get(band)
+    for entry in entries:
+        pre_str  = f"{entry.pre_corrected:.4f}"  if entry.pre_corrected  is not None else "n/a"
+        post_str = f"{entry.post_corrected:.4f}" if entry.post_corrected is not None else "n/a"
 
-        if cert_val is None:
-            continue
+        pre_err  = (abs(entry.pre_corrected  - entry.cert_val) / entry.cert_val * 100
+                    if entry.pre_corrected  is not None else None)
+        post_err = (abs(entry.post_corrected - entry.cert_val) / entry.cert_val * 100
+                    if entry.post_corrected is not None else None)
+        pre_err_str  = f"{pre_err:.1f}%"  if pre_err  is not None else "n/a"
+        post_err_str = f"{post_err:.1f}%" if post_err is not None else "n/a"
 
-        pre_str  = f"{pre_cap.mean_relative_reflectance:.5f}"  if pre_cap  else "n/a"
-        post_str = f"{post_cap.mean_relative_reflectance:.5f}" if post_cap else "n/a"
-
-        if pre_cap and post_cap:
-            diff = abs(
-                pre_cap.mean_relative_reflectance
-                - post_cap.mean_relative_reflectance
-            )
-            diff_str = f"{diff:.5f}"
-            if diff > _PANEL_RED:
-                flag, fc = "FAIL", (200, 40, 40)
-            elif diff > _PANEL_YELLOW:
-                flag, fc = "WARN", (200, 130, 0)
-            else:
-                flag, fc = "PASS", (30, 150, 50)
-        else:
-            diff_str = "n/a"
+        errs = [e for e in [pre_err, post_err] if e is not None]
+        max_err = max(errs) if errs else None
+        if max_err is None:
             flag, fc = "n/a", (120, 120, 120)
+        elif max_err > 5.0:
+            flag, fc = "FAIL", (200, 40, 40)
+        elif max_err > 2.0:
+            flag, fc = "WARN", (200, 130, 0)
+        else:
+            flag, fc = "PASS", (30, 150, 50)
 
-        r2, g2, b2 = _BAND_RGB[band]
+        r2, g2, b2 = _BAND_RGB[entry.band]
         pdf.set_text_color(r2, g2, b2)
-        pdf.cell(col_widths[0], 6, band, border=1,
+        pdf.cell(col_w[0], 6, entry.band, border=1,
                  new_x=XPos.RIGHT, new_y=YPos.TOP, align="L")
         pdf.set_text_color(0, 0, 0)
-        pdf.cell(col_widths[1], 6, f"{cert_val:.4f}", border=1,
+        pdf.cell(col_w[1], 6, f"{entry.cert_val:.4f}", border=1,
                  new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-        pdf.cell(col_widths[2], 6, pre_str,  border=1,
+        pdf.cell(col_w[2], 6, pre_str,      border=1,
                  new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-        pdf.cell(col_widths[3], 6, post_str, border=1,
+        pdf.cell(col_w[3], 6, pre_err_str,  border=1,
                  new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-        pdf.cell(col_widths[4], 6, diff_str, border=1,
+        pdf.cell(col_w[4], 6, post_str,     border=1,
+                 new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
+        pdf.cell(col_w[5], 6, post_err_str, border=1,
                  new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
         pdf.set_text_color(*fc)
-        pdf.cell(col_widths[5], 6, flag, border=1,
+        pdf.cell(col_w[6], 6, flag, border=1,
                  new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
         pdf.set_text_color(0, 0, 0)
 
-    pdf.ln(3)
+    pdf.ln(2)
     pdf.set_font("Helvetica", style="I", size=8)
     pdf.set_text_color(100, 100, 100)
-    pdf.multi_cell(
-        0, 5,
-        "mean_rel is the panel's mean relative reflectance after the exposure / "
-        "vignetting / DLS2 normalisation pipeline (Steps 1-5). "
-        "Abs diff = |pre - post|. "
-        "Thresholds: PASS < 0.02  |  WARN 0.02-0.05  |  FAIL > 0.05.",
-    )
-    pdf.set_text_color(0, 0, 0)
-    pdf.ln(5)
-
-    # --- Panel Validation  - Final Output (new) ---
-    _section_header(pdf, "Panel Validation  - Final Output")
-    pdf.ln(1)
-
-    final_entries = _compute_final_panel_entries(stats)
-
-    if not final_entries:
-        pdf.set_font("Helvetica", style="I", size=9)
-        pdf.set_text_color(120, 120, 120)
-        pdf.multi_cell(0, 6, "Insufficient data for final output validation.")
-        pdf.set_text_color(0, 0, 0)
-    else:
-        from_tiffs = any(e.source == "calibrated TIFF" for e in final_entries)
-
-        col_w2 = [30, 32, 35, 32, 28, 43]
-        hdr2   = ["Band", "Cert value", "Final refl", "Delta", "Status", "Source"]
-        aln2   = ["L",    "R",          "R",          "R",     "C",      "L"]
-        pdf.set_fill_color(190, 200, 225)
-        pdf.set_font("Helvetica", style="B", size=8)
-        for w, h_txt, align in zip(col_w2, hdr2, aln2):
-            pdf.cell(w, 7, h_txt, border=1, fill=True,
-                     new_x=XPos.RIGHT, new_y=YPos.TOP, align=align)
-        pdf.ln()
-
-        pdf.set_font("Helvetica", size=8)
-        for entry in final_entries:
-            if entry.delta > _PANEL_RED:
-                flag, fc = "FAIL", (200, 40, 40)
-            elif entry.delta > _PANEL_YELLOW:
-                flag, fc = "WARN", (200, 130, 0)
-            else:
-                flag, fc = "PASS", (30, 150, 50)
-            r2, g2, b2 = _BAND_RGB[entry.band]
-            pdf.set_text_color(r2, g2, b2)
-            pdf.cell(col_w2[0], 6, entry.band, border=1,
-                     new_x=XPos.RIGHT, new_y=YPos.TOP, align="L")
-            pdf.set_text_color(0, 0, 0)
-            pdf.cell(col_w2[1], 6, f"{entry.cert_val:.4f}", border=1,
-                     new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-            pdf.cell(col_w2[2], 6, f"{entry.final_val:.4f}", border=1,
-                     new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-            pdf.cell(col_w2[3], 6, f"{entry.delta:.4f}", border=1,
-                     new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-            pdf.set_text_color(*fc)
-            pdf.cell(col_w2[4], 6, flag, border=1,
-                     new_x=XPos.RIGHT, new_y=YPos.TOP, align="C")
-            pdf.set_text_color(100, 100, 100)
-            pdf.cell(col_w2[5], 6, entry.source, border=1,
-                     new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="L")
-            pdf.set_text_color(0, 0, 0)
-
-        pdf.ln(2)
-        pdf.set_font("Helvetica", style="I", size=8)
-        pdf.set_text_color(100, 100, 100)
-        if from_tiffs:
-            pdf.multi_cell(
-                0, 5,
-                "Final refl = mean reflectance of panel ROI pixels read directly from "
-                "calibrated output TIFFs. Points should lie on the y = x diagonal "
-                "within ±0.02, confirming that the panel correction step (Step 6) "
-                "produced correct absolute reflectance. "
-                "Thresholds: PASS < 0.02  |  WARN 0.02-0.05  |  FAIL > 0.05.",
-            )
-        else:
-            pdf.multi_cell(
-                0, 5,
-                "Calibrated panel TIFFs not found in output directory  - showing a "
-                "cross-validation estimate instead (pre-flight panel scaled with post-flight "
-                "factor, and vice versa, then averaged). This equals the certificate value "
-                "exactly when illumination is stable; deviation reflects illumination change "
-                "between panel captures. To enable direct pixel-level validation, include "
-                "panel TIFFs in the input flight directory so they are calibrated alongside "
-                "flight images. "
-                "Thresholds: PASS < 0.02  |  WARN 0.02-0.05  |  FAIL > 0.05.",
-            )
-        pdf.set_text_color(0, 0, 0)
-        pdf.ln(3)
-
-        if len(final_entries) >= 2:
-            fig2 = Figure(figsize=(5, 4.5))
-            FigureCanvasAgg(fig2)
-            ax2 = fig2.add_subplot(1, 1, 1)
-
-            xs = [e.cert_val for e in final_entries]
-            ys = [e.final_val for e in final_entries]
-            pad = max(0.01, (max(xs) - min(xs)) * 0.3)
-            lo2, hi2 = min(xs) - pad, max(xs) + pad
-            x_fill = np.linspace(lo2, hi2, 100)
-
-            ax2.fill_between(x_fill, x_fill - 0.05, x_fill + 0.05,
-                             alpha=0.12, color="gold", label="±0.05 (WARN)")
-            ax2.fill_between(x_fill, x_fill - 0.02, x_fill + 0.02,
-                             alpha=0.25, color="green", label="±0.02 (PASS)")
-            ax2.plot([lo2, hi2], [lo2, hi2], "k-", linewidth=1.2, label="y = x (ideal)")
-
-            for entry in final_entries:
-                ax2.scatter(entry.cert_val, entry.final_val,
-                            color=_BAND_MPL[entry.band], s=100, zorder=5)
-                ax2.annotate(entry.band, (entry.cert_val, entry.final_val),
-                             textcoords="offset points", xytext=(6, 4),
-                             fontsize=8, color=_BAND_MPL[entry.band])
-
-            ax2.set_xlim(lo2, hi2)
-            ax2.set_ylim(lo2, hi2)
-            ax2.set_xlabel("Certificate reflectance", fontsize=9)
-            ax2.set_ylabel("Final calibrated reflectance", fontsize=9)
-            ax2.set_title("Panel Validation  - Final Output", fontsize=10)
-            ax2.legend(fontsize=7, loc="upper left")
-            ax2.grid(True, alpha=0.3)
-            ax2.set_aspect("equal", adjustable="box")
-            fig2.tight_layout()
-
-            buf2 = _fig_to_bytes(fig2)
-            page_w = pdf.w - pdf.l_margin - pdf.r_margin
-            fig_w = 90
-            pdf.image(buf2, x=pdf.l_margin + (page_w - fig_w) / 2,
-                      y=pdf.get_y(), w=fig_w)
-            pdf.ln(78)
-
-    pdf.ln(5)
-
-    # --- DLS2 Consistency Check (renamed; diagnostic only) ---
-    _section_header(pdf, "DLS2 Consistency Check  (pre-panel-correction)")
-    pdf.ln(2)
-    pdf.set_font("Helvetica", style="I", size=8)
-    pdf.set_text_color(80, 80, 80)
-    pdf.multi_cell(
-        0, 5,
-        "This plot shows relative reflectance after DLS2/vignetting/exposure correction "
-        "but BEFORE the panel-based scaling step. Scatter indicates band-dependent DLS2 "
-        "errors that are corrected in Step 6. For final output validation, see the panel "
-        "validation plot above and reflectance histograms on Page 2.",
-    )
-    pdf.set_text_color(0, 0, 0)
-    pdf.ln(2)
-
-    x_vals, y_vals, scatter_bands = [], [], []
-    for band in _BAND_ORDER:
-        cert_val = cert.reflectance.get(band)
-        pre_cap  = pre.get(band)
-        post_cap = post.get(band)
-        if cert_val is None:
-            continue
-        if pre_cap and post_cap:
-            y = 0.5 * (
-                pre_cap.mean_relative_reflectance
-                + post_cap.mean_relative_reflectance
-            )
-        elif pre_cap:
-            y = pre_cap.mean_relative_reflectance
-        elif post_cap:
-            y = post_cap.mean_relative_reflectance
-        else:
-            continue
-        x_vals.append(cert_val)
-        y_vals.append(y)
-        scatter_bands.append(band)
-
-    if len(x_vals) >= 2:
-        fig = Figure(figsize=(5, 4))
-        FigureCanvasAgg(fig)
-        ax = fig.add_subplot(1, 1, 1)
-
-        for bnd, xv, yv in zip(scatter_bands, x_vals, y_vals):
-            ax.scatter(xv, yv, color=_BAND_MPL[bnd], s=100, zorder=3, label=bnd)
-            ax.annotate(bnd, (xv, yv), textcoords="offset points",
-                        xytext=(6, 4), fontsize=8, color=_BAND_MPL[bnd])
-
-        if x_vals and y_vals:
-            slope = float(np.mean(np.array(y_vals) / np.array(x_vals)))
-            x_line = np.linspace(min(x_vals) * 0.9, max(x_vals) * 1.1, 50)
-            ax.plot(x_line, x_line * slope, "k--", linewidth=1,
-                    label=f"fit (slope={slope:.3f})")
-
-        ax.set_xlabel("Certificate reflectance", fontsize=9)
-        ax.set_ylabel("Mean relative reflectance (pre+post avg)", fontsize=9)
-        ax.set_title("DLS2 Consistency Check (pre-panel-correction)", fontsize=10)
-        ax.legend(fontsize=8)
-        ax.grid(True, alpha=0.3)
-        fig.tight_layout()
-
-        buf = _fig_to_bytes(fig)
-        page_w = pdf.w - pdf.l_margin - pdf.r_margin
-        fig_w = 90
-        pdf.image(buf, x=pdf.l_margin + (page_w - fig_w) / 2,
-                  y=pdf.get_y(), w=fig_w)
-        pdf.ln(75)
-
-        pdf.set_font("Helvetica", style="I", size=8)
-        pdf.set_text_color(100, 100, 100)
+    if from_tiffs:
         pdf.multi_cell(
             0, 5,
-            "Points should be linearly correlated. The dashed line shows "
-            "the least-squares fit through the origin. A slope near 1/rho "
-            "is expected; deviation indicates inconsistency between the "
-            "certificate and the DLS2 irradiance measurement.",
+            "Pre/post corr. = mean reflectance of panel ROI pixels read directly "
+            "from calibrated output TIFFs. Error = |corrected - cert| / cert x 100%. "
+            "Thresholds: PASS < 2%  |  WARN 2-5%  |  FAIL > 5%.",
         )
-        pdf.set_text_color(0, 0, 0)
     else:
-        pdf.set_font("Helvetica", style="I", size=9)
-        pdf.set_text_color(120, 120, 120)
-        pdf.cell(0, 6, "Insufficient data for scatter plot (need >= 2 bands).",
-                 new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        pdf.set_text_color(0, 0, 0)
+        pdf.multi_cell(
+            0, 5,
+            "Calibrated panel TIFFs not found -- using cross-validation: "
+            "pre corrected with post's rho, post corrected with pre's rho. "
+            "Values equal cert when illumination was stable; deviation reflects "
+            "illumination change between the two panel captures. "
+            "Include panel TIFFs in the input directory to enable direct pixel reads. "
+            "Error = |corrected - cert| / cert x 100%. "
+            "Thresholds: PASS < 2%  |  WARN 2-5%  |  FAIL > 5%.",
+        )
+    pdf.set_text_color(0, 0, 0)
+    pdf.ln(4)
+
+    # --- Bar chart: cert vs. pre-corrected vs. post-corrected per band ---
+    fig = Figure(figsize=(6.5, 3.8))
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(1, 1, 1)
+
+    bands = [e.band for e in entries]
+    x = np.arange(len(bands))
+    width = 0.25
+
+    cert_vals = [e.cert_val for e in entries]
+    pre_vals  = [e.pre_corrected  if e.pre_corrected  is not None else float("nan")
+                 for e in entries]
+    post_vals = [e.post_corrected if e.post_corrected is not None else float("nan")
+                 for e in entries]
+    colors = [_BAND_MPL[e.band] for e in entries]
+
+    ax.bar(x - width, cert_vals, width, label="Certificate",
+           color="silver", edgecolor="gray", zorder=2)
+    for i, (xp, pv, col) in enumerate(zip(x, pre_vals, colors)):
+        ax.bar(xp, pv, width, label="Pre-flight" if i == 0 else "",
+               color=col, alpha=0.9, zorder=2)
+    for i, (xp, pv, col) in enumerate(zip(x + width, post_vals, colors)):
+        ax.bar(xp, pv, width, label="Post-flight" if i == 0 else "",
+               color=col, alpha=0.5, hatch="//", edgecolor=col, zorder=2)
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(bands, fontsize=9)
+    ax.set_ylabel("Reflectance", fontsize=9)
+    ax.set_title("Panel Corrected Reflectance vs. Certificate", fontsize=10)
+    ax.legend(fontsize=8)
+    ax.grid(True, axis="y", alpha=0.3)
+    fig.tight_layout()
+
+    buf = _fig_to_bytes(fig)
+    page_w = pdf.w - pdf.l_margin - pdf.r_margin
+    fig_w  = 155
+    pdf.image(buf, x=pdf.l_margin + (page_w - fig_w) / 2, y=pdf.get_y(), w=fig_w)
+    pdf.ln(88)
+
 
 
 # ---------------------------------------------------------------------------
