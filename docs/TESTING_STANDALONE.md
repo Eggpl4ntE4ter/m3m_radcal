@@ -13,9 +13,10 @@ Run through this checklist before uploading a release build.
 - [ ] GUI title shows "m3m-radcal — Multispectral Calibration"
 - [ ] "Browse" buttons open native folder-picker dialogs
 - [ ] Load a flight folder — image count and band list populate
-- [ ] Run calibration on 5–10 test images — `_REFL.TIF` files appear in output
-- [ ] Export tab: convert calibrated folder to uint16 — `_REFL_uint16.TIF` files appear
-- [ ] QA tab (if present): generates a PDF report without errors
+- [ ] Step 1 — click "Draw Panel ROIs": a matplotlib window opens for each panel image, left-click to place vertices around the white panel, press **Enter** to confirm; `_roi.json` sidecars appear next to the panel TIFFs
+- [ ] Step 2 — Calibrate: progress streams live into the log box; `_REFL.TIF` files appear in the output directory
+- [ ] Export tab: convert calibrated folder to uint16 — `_REFL.TIF` files appear in the uint16 output directory
+- [ ] Generate QA Report: PDF is created in the calibrated output directory with reflectance histograms and panel correction summary
 - [ ] Close the GUI — process exits cleanly (no orphan Python processes)
 
 ### Clean Windows machine (no Python installed)
@@ -26,10 +27,11 @@ Test on a second PC or a Windows VM with no Python, no exiftool, no GDAL.
 - [ ] Double-click — no "missing DLL" or "missing Python" error
 - [ ] GUI opens within 30 s (first launch may be slower — temp extraction)
 - [ ] Run full calibration on a 10-image test set
-- [ ] Verify output reflectance values are in expected range:
-  - NIR: 0.4 – 0.7 for green vegetation
-  - Red: 0.05 – 0.15 for green vegetation
-  - Bare soil: 0.20 – 0.35 across all bands
+- [ ] Verify output reflectance values are in physically plausible range:
+  - NIR: 0.10 – 0.70 (varies with vegetation density; dense canopy ~0.5, sparse/mixed ~0.15–0.30)
+  - Red: 0.03 – 0.15 for vegetated areas
+  - Bare soil: 0.10 – 0.35 across all bands
+  - Check the QA report Page 4 before/after chart: DLS2-only values should cluster near zero; panel-corrected should spread across the full reflectance range
 
 ### Installer (if built)
 

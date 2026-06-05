@@ -82,6 +82,35 @@ every extracted file in real-time. Add an exclusion for `%TEMP%\_MEI*`.
 
 ---
 
+## Quick start workflow
+
+Once the application is open in your browser:
+
+1. **Select calibration mode** — Hybrid (default) uses both the panel and the DLS2 sensor; recommended for most flights.
+
+2. **Enter your panel folders** — paste the path to the folder containing your pre-flight panel images, and the folder containing your post-flight panel images. Each folder should have four `.TIF` files (one per band: G, R, RE, NIR).
+
+3. **Step 1 — Draw Panel ROIs**: click "Draw Panel ROIs". A drawing window opens for each panel image that does not already have a saved ROI.
+   - Left-click to place vertices around the white panel surface
+   - Press **Backspace** to undo the last point if you misclick
+   - Press **Enter** to confirm and close the window
+   - The next image opens automatically; repeat until all eight are done
+   - ROIs are saved as `_roi.json` files next to the images and reused on future runs — you only need to do this once per panel session
+
+4. **Step 2 — Calibrate**: enter the folder of raw flight TIFFs and an output folder, then click "Calibrate". Progress streams live into the log box. Calibrated `_REFL.TIF` files appear in the output folder when done.
+
+5. **Export to UInt16** (Export tab) — only needed if uploading to a native Windows WebODM installation. Docker WebODM can accept the Float32 outputs directly.
+
+6. **Generate QA Report** — click "Generate QA Report" after calibration. A PDF is saved in your output folder containing:
+   - Reflectance histograms per band
+   - Panel correction quality (rho consistency between pre- and post-flight)
+   - Before/after distributions showing the effect of panel correction
+   - Vegetation vs. soil spectral profiles (NDVI-separated)
+
+7. **Sort for WebODM** — run `sort_for_odmt.bat` (copy from a previous flight or generate one) to separate NIR/RE/R images from Green images into separate folders before uploading to WebODM.
+
+---
+
 ## Python users (pip install)
 
 If you have Python 3.12+ and prefer a pip install:
