@@ -108,7 +108,8 @@ def _run_extract_rois(
     """Draw ROI polygons for panel images; yields (status, log) updates.
 
     Opens a separate matplotlib window for each TIFF that does not already
-    have a _roi.json sidecar. Double-click inside the polygon to confirm it.
+    have a _roi.json sidecar. Click vertices to draw the polygon, then click
+    the first point to close it, then close the window.
     Images with existing sidecars are skipped automatically.
     """
     log_lines: list[str] = []
@@ -150,7 +151,7 @@ def _run_extract_rois(
     yield add(
         f"Found {len(pending)} image(s) needing ROI extraction.\n"
         "A drawing window will open for each one.\n"
-        "Draw a polygon over the white panel surface, then double-click to confirm.\n"
+        "Left-click to place vertices around the panel, Backspace/right-click to undo, Enter to confirm.\n"
     )
 
     done = 0
@@ -165,8 +166,8 @@ def _run_extract_rois(
                 f"({capture.n_pixels_used} px, "
                 f"mean rel. refl. = {capture.mean_relative_reflectance:.5f})"
             )
-        except CalibrationError as exc:
-            yield add(f"  ✗  {tiff.name}: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            yield add(f"  ✗  {tiff.name}: {type(exc).__name__}: {exc}")
         done += 1
 
     progress(1.0, desc="Complete")
@@ -186,143 +187,141 @@ def _run_calibration(
     mode_str: str,
     progress: gr.Progress = gr.Progress(track_tqdm=False),
 ) -> Generator[tuple[str, str, list[CalibrationResult]], None, None]:
-    """Calibrate a flight directory; yields (status, log, results) updates.
+    """Calibrate by running the CLI as a subprocess.
 
-    The third output feeds a gr.State so the QA button has access to the
-    CalibrationResult objects without re-running the pipeline.
+    Running via subprocess isolates calibration from Gradio's open file
+    descriptors, which otherwise slow down every pyexiftool/subprocess spawn
+    on Windows and cause the generator to appear stuck.  The third output is
+    always an empty list; the QA step discovers results from TIFFs on disk.
     """
+    import re
+    import subprocess
+    import sys
+    import tempfile
 
-    log_lines: list[str] = []
+    import yaml
+
     _empty: list[CalibrationResult] = []
 
-    def add(msg: str) -> tuple[str, str, list[CalibrationResult]]:
-        log_lines.append(msg)
-        return msg, "\n".join(log_lines), _empty
+    def _err(msg: str) -> tuple[str, str, list[CalibrationResult]]:
+        return f"❌  {msg}", f"❌  {msg}", _empty
 
-    progress(0, desc="Validating…")
+    # --- validate inputs ---
     for label, val in [
         ("Input directory", input_dir_str),
         ("Output directory", output_dir_str),
     ]:
         if not val.strip():
-            yield add(f"❌  {label} is required.")
+            yield _err(f"{label} is required.")
             return
 
     input_dir = Path(input_dir_str.strip())
-    output_dir = Path(output_dir_str.strip())
     if not input_dir.is_dir():
-        yield add(f"❌  Input directory not found:\n    {input_dir}")
+        yield _err(f"Input directory not found:\n    {input_dir}")
         return
 
-    mode_map: dict[str, CalibrationMode] = {
-        "Hybrid": CalibrationMode.HYBRID,
-        "Panel-only": CalibrationMode.PANEL_ONLY,
-        "DLS2-only": CalibrationMode.DLS_ONLY,
-    }
-    mode = mode_map.get(mode_str, CalibrationMode.HYBRID)
-    needs_panel = mode in (CalibrationMode.HYBRID, CalibrationMode.PANEL_ONLY)
+    mode_map = {"Hybrid": "hybrid", "Panel-only": "panel-only", "DLS2-only": "dls-only"}
+    mode_cli = mode_map.get(mode_str, "hybrid")
+    needs_panel = mode_cli != "dls-only"
 
-    certificate: PanelCertificate | None = None
-    if needs_panel:
-        certificate = _BUILTIN_PANEL
-        yield add(
-            f"✓  Panel: {certificate.panel_serial}  "
-            f"(certified {certificate.calibration_date})"
-        )
-
-    # --- panel captures ---
-    pre_captures: dict[str, PanelCapture] = {}
-    post_captures: dict[str, PanelCapture] = {}
     if needs_panel:
         for label, val in [
             ("Pre-flight panel folder", panel_pre_str),
             ("Post-flight panel folder", panel_post_str),
         ]:
             if not val.strip():
-                yield add(f"❌  {label} is required for Hybrid / Panel-only mode.")
+                yield _err(f"{label} is required for {mode_str} mode.")
+                return
+        for val in [panel_pre_str, panel_post_str]:
+            if not Path(val.strip()).is_dir():
+                yield _err(f"Folder not found:\n    {val.strip()}")
                 return
 
-        progress(0.05, desc="Loading panel captures…")
-        yield add("Loading panel captures…")
-        try:
-            pre_captures = _load_panel_dir(Path(panel_pre_str.strip()))
-            post_captures = _load_panel_dir(Path(panel_post_str.strip()))
-        except Exception as exc:
-            yield add(f"❌  Error loading panel captures: {exc}")
-            return
+    yield (
+        "Starting calibration…",
+        f"Panel: {_BUILTIN_PANEL.panel_serial}  (certified {_BUILTIN_PANEL.calibration_date})\n"
+        f"Mode: {mode_str}  |  Input: {input_dir_str.strip()}\n"
+        "Launching calibration process…",
+        _empty,
+    )
 
-        if not pre_captures or not post_captures:
-            yield add(
-                "❌  No panel captures found — make sure _roi.json sidecars exist.\n"
-                "    Run Step 1 (Extract ROIs) first."
-            )
-            return
+    # Write the built-in panel cert to a temp YAML so the CLI can read it
+    cert_data = {
+        "panel_serial": _BUILTIN_PANEL.panel_serial,
+        "calibration_date": _BUILTIN_PANEL.calibration_date,
+        "reflectance": dict(_BUILTIN_PANEL.reflectance),
+    }
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".yaml", delete=False, encoding="utf-8"
+    ) as fh:
+        yaml.dump(cert_data, fh)
+        cert_path = Path(fh.name)
 
-        yield add(
-            f"✓  Pre-flight bands:   {sorted(pre_captures)}\n"
-            f"✓  Post-flight bands:  {sorted(post_captures)}"
+    cmd = [
+        sys.executable, "-m", "m3m_radcal.cli", "calibrate",
+        input_dir_str.strip(),
+        output_dir_str.strip(),
+        "--panel-config", str(cert_path),
+        "--panel-pre",    panel_pre_str.strip(),
+        "--panel-post",   panel_post_str.strip(),
+        "--mode",         mode_cli,
+        "--workers",      "1",
+    ]
+
+    _ansi = re.compile(r"\x1b\[[0-9;]*[mK]")
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            encoding="utf-8",
+            errors="replace",
         )
 
-    # --- discover flight TIFFs ---
-    progress(0.08, desc="Scanning images…")
-    yield add(f"Scanning {input_dir}…")
-    tiff_pairs = _discover_tiffs(input_dir)
-    if not tiff_pairs:
-        yield add(f"❌  No M3M TIFFs found in:\n    {input_dir}")
-        return
-    yield add(f"✓  Found {len(tiff_pairs)} image(s).")
+        log_lines: list[str] = []
+        n_ok = n_err = 0
 
-    # --- build work list ---
-    output_dir.mkdir(parents=True, exist_ok=True)
-    work: list[tuple[Path, Path, PanelCapture | None, PanelCapture | None]] = []
-    for raw_path, band in tiff_pairs:
-        if band not in _ALL_BANDS:
-            continue
-        pre = pre_captures.get(band)
-        post = post_captures.get(band)
-        if needs_panel and (pre is None or post is None):
-            log_lines.append(f"  ⚠  No panel for band {band!r} — skipping {raw_path.name}")
-            continue
-        work.append((raw_path, _output_path(output_dir, raw_path), pre, post))
+        for raw_line in proc.stdout:  # type: ignore[union-attr]
+            line = _ansi.sub("", raw_line).rstrip("\r\n").strip()
+            if not line:
+                continue
+            # tqdm progress lines contain backslashes or percentage; show as status only
+            if "\r" in raw_line or "img/s" in line or line.startswith("Calibrating:"):
+                pct_match = re.search(r"(\d+)/(\d+)", line)
+                if pct_match:
+                    done, total = int(pct_match.group(1)), int(pct_match.group(2))
+                    progress(
+                        0.10 + 0.85 * done / total,
+                        desc=f"Calibrating {done}/{total}…",
+                    )
+                    yield (
+                        f"Calibrating… {done}/{total}",
+                        "\n".join(log_lines[-100:]),
+                        _empty,
+                    )
+                continue
+            # count successes/failures from per-image lines
+            if line.startswith("✓") or "  ✓  " in line:
+                n_ok += 1
+            elif line.startswith("✗") or "  ✗  " in line:
+                n_err += 1
+            log_lines.append(line)
+            yield line, "\n".join(log_lines[-100:]), _empty
 
-    if not work:
-        yield add("❌  No images remain after filtering — check panel band coverage.")
-        return
+        proc.wait()
+    finally:
+        cert_path.unlink(missing_ok=True)
 
-    yield add(f"Processing {len(work)} image(s) with mode={mode.value}…\n")
-
-    # --- calibrate ---
-    cal_results: list[CalibrationResult] = []
-    succeeded = 0
-    failed = 0
-    total = len(work)
-
-    for i, (raw_path, out_path, pre, post) in enumerate(work):
-        progress(0.10 + 0.85 * (i / total), desc=f"Calibrating {i + 1}/{total}…")
-        try:
-            result = calibrate_image(
-                raw_image_path=raw_path,
-                output_path=out_path,
-                mode=mode,
-                panel_certificate=certificate,
-                panel_pre=pre,
-                panel_post=post,
-            )
-            cal_results.append(result)
-            log_lines.append(f"  ✓  [{i + 1:>{len(str(total))}}/{total}]  {raw_path.name}")
-            succeeded += 1
-        except Exception as exc:
-            log_lines.append(
-                f"  ✗  [{i + 1:>{len(str(total))}}/{total}]  {raw_path.name}: {exc}"
-            )
-            failed += 1
-
-        yield f"Calibrating… {i + 1}/{total}", "\n".join(log_lines), _empty
-
-    progress(1.0, desc="Complete")
-    summary = f"\n✓  Complete — {succeeded} succeeded, {failed} failed."
+    if proc.returncode == 0:
+        summary = f"✓  Complete — {n_ok} succeeded, {n_err} failed."
+    else:
+        summary = f"✗  Calibration process exited with code {proc.returncode}."
     log_lines.append(summary)
-    yield summary, "\n".join(log_lines), cal_results
+    progress(1.0, desc="Complete")
+    yield summary, "\n".join(log_lines[-100:]), _empty
 
 
 # ---------------------------------------------------------------------------
@@ -520,8 +519,8 @@ def _calibrate_tab() -> None:
             "### Step 1 — Extract Panel ROIs\n"
             "Click once per flight to draw the ROI polygon on each panel image. "
             "A drawing window will open for each image that doesn't already have "
-            "a saved ROI — draw a polygon over the white panel surface and "
-            "**double-click** to confirm. Images with existing ROIs are skipped."
+            "a saved ROI — left-click to place vertices around the white panel surface, "
+            "Backspace to undo, **Enter** to confirm. Images with existing ROIs are skipped."
         )
         extract_btn = gr.Button("Draw Panel ROIs", size="md")
         roi_status_box = gr.Textbox(label="Step 1 status", interactive=False, lines=1)

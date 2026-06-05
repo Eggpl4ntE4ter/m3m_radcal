@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -193,7 +193,7 @@ def calibrate(
                 finally:
                     pbar.update(1)
         else:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
                 fut_map = {pool.submit(_calibrate_one, item): item for item in work}
                 for fut in as_completed(fut_map):
                     item = fut_map[fut]
@@ -212,7 +212,7 @@ def calibrate(
         f"Done: {len(results)} succeeded, {errors} failed, {suspect} attitude-suspect."
     )
     if qa_report is not None:
-        typer.echo(f"Generating QA report → {qa_report}")
+        typer.echo(f"Generating QA report ->{qa_report}")
         try:
             from m3m_radcal.qa import generate_qa_report
             generate_qa_report(
@@ -441,7 +441,7 @@ def qa(
             typer.echo(f"Error loading post-flight panel: {exc}", err=True)
             raise typer.Exit(1) from exc
 
-    typer.echo(f"Generating QA report → {output}")
+    typer.echo(f"Generating QA report ->{output}")
     try:
         generate_qa_report(
             calibrated_dir=calibrated_dir,
@@ -604,7 +604,7 @@ class _WorkItem:
 
 
 def _calibrate_one(item: _WorkItem) -> CalibrationResult:
-    """Top-level worker function — must be module-level for ProcessPoolExecutor."""
+    """Top-level worker function — must be module-level for ThreadPoolExecutor."""
     return calibrate_image(
         raw_image_path=item.raw_path,
         output_path=item.output_path,
@@ -613,3 +613,7 @@ def _calibrate_one(item: _WorkItem) -> CalibrationResult:
         panel_pre=item.panel_pre,
         panel_post=item.panel_post,
     )
+
+
+if __name__ == "__main__":
+    app()

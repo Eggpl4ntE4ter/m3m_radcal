@@ -67,10 +67,12 @@ a = Analysis(
         "rasterio.vrt",
         "rasterio.warp",
         "rasterio.windows",
-        # matplotlib backends needed for QA PDF generation
+        # matplotlib backends: Agg/SVG/PDF for QA report, TkAgg for ROI window
         "matplotlib.backends.backend_agg",
         "matplotlib.backends.backend_svg",
         "matplotlib.backends.backend_pdf",
+        "matplotlib.backends.backend_tkagg",
+        "matplotlib.backends._backend_tk",
         # common misses
         "PIL._imaging",
         "yaml",

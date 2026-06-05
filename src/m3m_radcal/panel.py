@@ -233,40 +233,40 @@ def _save_sidecar(
 def _interactive_roi(image_path: Path) -> list[tuple[int, int]]:
     """Open a matplotlib window for the user to draw a polygon ROI.
 
-    The user draws a polygon over the panel surface and double-clicks to
-    finish. Raises CalibrationError if the window is closed without a
-    valid polygon (fewer than 3 vertices).
+    Spawns a subprocess (_roi_worker) so the TkAgg event loop runs on its own
+    main thread, independent of any parent thread context (e.g. Gradio worker
+    pool). Raises CalibrationError if the window is closed with fewer than 3
+    vertices.
     """
-    import matplotlib.pyplot as plt
-    import rasterio
-    from matplotlib.widgets import PolygonSelector
+    import json
+    import subprocess
+    import sys
+    import tempfile
 
-    with rasterio.open(image_path) as src:
-        image = src.read(1).astype(np.float32)
+    with tempfile.NamedTemporaryFile(
+        suffix=".json", delete=False, mode="w", encoding="utf-8"
+    ) as fh:
+        fh.write("[]")
+        result_path = Path(fh.name)
 
-    p2, p98 = float(np.percentile(image, 2)), float(np.percentile(image, 98))
-    if p98 > p2:
-        image = np.clip((image - p2) / (p98 - p2), 0.0, 1.0)
+    try:
+        frozen = getattr(sys, "frozen", False)
+        if frozen:
+            # Frozen exe: re-invoke self with the hidden worker flag.
+            cmd = [sys.executable, "--_roi-worker", str(image_path), str(result_path)]
+        else:
+            cmd = [sys.executable, "-m", "m3m_radcal._roi_worker",
+                   str(image_path), str(result_path)]
 
-    _fig, ax = plt.subplots(figsize=(10, 8))
-    ax.imshow(image, cmap="gray", vmin=0, vmax=1)
-    ax.set_title(
-        f"Draw panel ROI — double-click to finish\n{image_path.name}",
-        fontsize=10,
-    )
+        subprocess.run(cmd, check=False)
+        vertices_raw: list[list[float]] = json.loads(
+            result_path.read_text(encoding="utf-8")
+        )
+    finally:
+        result_path.unlink(missing_ok=True)
 
-    vertices: list[tuple[float, float]] = []
-
-    def _onselect(verts: list[tuple[float, float]]) -> None:
-        nonlocal vertices
-        vertices = verts
-
-    _selector = PolygonSelector(ax, _onselect)  # type: ignore[arg-type]
-    plt.tight_layout()
-    plt.show()
-
-    if len(vertices) < 3:
+    if len(vertices_raw) < 3:
         raise CalibrationError(
             "Interactive ROI cancelled or completed with fewer than 3 vertices."
         )
-    return [(round(x), round(y)) for x, y in vertices]
+    return [(round(v[0]), round(v[1])) for v in vertices_raw]

@@ -37,6 +37,18 @@ def _fatal(msg: str) -> None:
 
 if __name__ == "__main__":
     _setup_frozen_paths()
+
+    # Hidden flag: spawned by _interactive_roi to run the ROI drawing window on
+    # its own main thread, separate from the Gradio server's thread pool.
+    if len(sys.argv) == 4 and sys.argv[1] == "--_roi-worker":
+        try:
+            from m3m_radcal._roi_worker import run as _roi_run
+
+            _roi_run(Path(sys.argv[2]), Path(sys.argv[3]))
+        except Exception as exc:  # noqa: BLE001
+            _fatal(str(exc))
+        sys.exit(0)
+
     try:
         from m3m_radcal.gui import launch
 
