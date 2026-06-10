@@ -105,12 +105,13 @@ def _run_extract_rois(
     panel_post_str: str,
     progress: gr.Progress = gr.Progress(track_tqdm=False),
 ) -> Generator[tuple[str, str], None, None]:
-    """Draw ROI polygons for panel images; yields (status, log) updates.
+    """Auto-detect panel ROIs; yields (status, log) updates.
 
-    Opens a separate matplotlib window for each TIFF that does not already
-    have a _roi.json sidecar. Click vertices to draw the polygon, then click
-    the first point to close it, then close the window.
-    Images with existing sidecars are skipped automatically.
+    Tries ArUco marker detection (DICT_6X6_100) then brightness-threshold
+    fallback for each TIFF that does not already have a _roi.json sidecar.
+    Saves a sidecar on success. Images with existing sidecars are skipped.
+    If auto-detection fails for any image, a CLI command is printed for
+    manual fallback: m3m-radcal extract-panel-roi <image>.
     """
     log_lines: list[str] = []
 
@@ -150,32 +151,37 @@ def _run_extract_rois(
 
     yield add(
         f"Found {len(pending)} image(s) needing ROI extraction.\n"
-        "Auto-detection will be attempted first (ArUco marker → brightness fallback).\n"
-        "A drawing window opens only if auto-detection fails.\n"
-        "Left-click to place vertices around the panel, Backspace/right-click to undo, Enter to confirm.\n"
+        "Running auto-detection (ArUco marker → brightness fallback) on each image.\n"
+        "If any image fails, run the CLI command shown to draw it manually.\n"
     )
 
     done = 0
+    failed: list[Path] = []
     for label, tiff in pending:
-        progress(done / len(pending), desc=f"Processing ROI {done + 1}/{len(pending)}…")
+        progress(done / len(pending), desc=f"Detecting ROI {done + 1}/{len(pending)}…")
         yield add(f"[{label}]  {tiff.name}")
         try:
-            try:
-                capture = extract_panel_roi(tiff)
-                method = "auto-detected"
-            except CalibrationError:
-                yield add("  Auto-detection failed — opening drawing window…")
-                capture = extract_panel_roi(tiff, interactive=True)
-                method = "manually drawn"
+            capture = extract_panel_roi(tiff)
             sidecar_name = tiff.stem + "_roi.json"
             yield add(
-                f"  ✓  ROI {method}: {sidecar_name}  "
+                f"  ✓  Auto-detected: {sidecar_name}  "
                 f"({capture.n_pixels_used} px, "
                 f"mean rel. refl. = {capture.mean_relative_reflectance:.5f})"
             )
+        except CalibrationError as exc:
+            yield add(f"  ✗  Auto-detection failed: {exc}")
+            yield add(f"     Fix: m3m-radcal extract-panel-roi \"{tiff}\"")
+            failed.append(tiff)
         except Exception as exc:  # noqa: BLE001
             yield add(f"  ✗  {tiff.name}: {type(exc).__name__}: {exc}")
+            failed.append(tiff)
         done += 1
+
+    if failed:
+        yield add(
+            f"\n⚠  {len(failed)} image(s) need manual ROI drawing.\n"
+            "Run the CLI commands above, then re-run this step."
+        )
 
     progress(1.0, desc="Complete")
     yield add("\n✓  ROI extraction complete. Proceed to Step 2 — Calibrate.")
@@ -523,13 +529,14 @@ def _calibrate_tab() -> None:
 
         # Step 1 — ROI extraction
         gr.Markdown(
-            "### Step 1 — Extract Panel ROIs\n"
-            "Click once per flight to draw the ROI polygon on each panel image. "
-            "A drawing window will open for each image that doesn't already have "
-            "a saved ROI — left-click to place vertices around the white panel surface, "
-            "Backspace to undo, **Enter** to confirm. Images with existing ROIs are skipped."
+            "### Step 1 — Detect Panel ROIs\n"
+            "Click once per flight to auto-detect the calibration surface on each panel image "
+            "using the panel's ArUco marker. Detected ROIs are saved automatically and reused "
+            "on future runs. Images with existing ROIs are skipped.\n\n"
+            "If any image fails, the log will show a `m3m-radcal extract-panel-roi` command "
+            "to draw that ROI manually."
         )
-        extract_btn = gr.Button("Draw Panel ROIs", size="md")
+        extract_btn = gr.Button("Detect Panel ROIs", size="md")
         roi_status_box = gr.Textbox(label="Step 1 status", interactive=False, lines=1)
         roi_log_box = gr.Textbox(
             label="Step 1 log", lines=6, max_lines=12, interactive=False, autoscroll=True
