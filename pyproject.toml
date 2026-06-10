@@ -25,6 +25,9 @@ dev = [
     "ruff>=0.5",
     "mypy>=1.10",
 ]
+aruco = [
+    "opencv-contrib-python>=4.7",
+]
 
 [project.scripts]
 m3m-radcal = "m3m_radcal.cli:app"
@@ -60,7 +63,7 @@ strict = true
 files = ["src/"]
 
 [[tool.mypy.overrides]]
-module = ["exiftool.*", "rasterio.*", "matplotlib.*", "yaml.*", "tqdm.*", "typer.*", "gradio.*", "fpdf.*"]
+module = ["exiftool.*", "rasterio.*", "matplotlib.*", "yaml.*", "tqdm.*", "typer.*", "gradio.*", "fpdf.*", "cv2.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

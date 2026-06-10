@@ -26,6 +26,7 @@ httpx_datas, httpx_binaries, httpx_hiddenimports = collect_all("httpx")
 safehttpx_datas, safehttpx_binaries, safehttpx_hiddenimports = collect_all("safehttpx")
 groovy_datas, groovy_binaries, groovy_hiddenimports = collect_all("groovy")
 uvicorn_datas, uvicorn_binaries, uvicorn_hiddenimports = collect_all("uvicorn")
+cv2_datas, cv2_binaries, cv2_hiddenimports = collect_all("cv2")
 
 # rasterio uses delvewheel: DLLs live in rasterio.libs/ next to the package dir.
 # Preserve that layout so rasterio.__init__'s os.add_dll_directory() still works.
@@ -34,6 +35,14 @@ if _rasterio_libs.exists():
     rasterio_binaries += [
         (str(dll), "rasterio.libs")
         for dll in _rasterio_libs.glob("*.dll")
+    ]
+
+# opencv-contrib-python uses the same delvewheel layout.
+_cv2_libs = _sp / "cv2" / "libs"
+if _cv2_libs.exists():
+    cv2_binaries += [
+        (str(dll), "cv2/libs")
+        for dll in _cv2_libs.glob("*.dll")
     ]
 
 m3m_hiddenimports = collect_submodules("m3m_radcal")
@@ -47,11 +56,11 @@ a = Analysis(
     pathex=["src"],
     binaries=[
         ("exiftool.exe", "."),  # bundled exiftool; runtime hook adds . to PATH
-    ] + rasterio_binaries + gradio_binaries + httpx_binaries + safehttpx_binaries + groovy_binaries + uvicorn_binaries,
+    ] + rasterio_binaries + gradio_binaries + httpx_binaries + safehttpx_binaries + groovy_binaries + uvicorn_binaries + cv2_binaries,
     datas=[
         ("src/m3m_radcal", "m3m_radcal"),
         ("README.md", "."),
-    ] + gradio_datas + rasterio_datas + httpx_datas + safehttpx_datas + groovy_datas + uvicorn_datas,
+    ] + gradio_datas + rasterio_datas + httpx_datas + safehttpx_datas + groovy_datas + uvicorn_datas + cv2_datas,
     hiddenimports=m3m_hiddenimports + [
         # rasterio Cython extensions often missed by static analysis
         "rasterio._shim",
@@ -86,7 +95,10 @@ a = Analysis(
         "tkinter",
         "tkinter.filedialog",
         "tkinter.messagebox",
-    ] + gradio_hiddenimports + rasterio_hiddenimports + httpx_hiddenimports + safehttpx_hiddenimports + groovy_hiddenimports + uvicorn_hiddenimports,
+        # opencv-contrib-python (ArUco panel detection)
+        "cv2",
+        "cv2.aruco",
+    ] + gradio_hiddenimports + rasterio_hiddenimports + httpx_hiddenimports + safehttpx_hiddenimports + groovy_hiddenimports + uvicorn_hiddenimports + cv2_hiddenimports,
     hookspath=["installer"],
     hooksconfig={},
     runtime_hooks=["installer/runtime_hook.py"],

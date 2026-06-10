@@ -150,19 +150,26 @@ def _run_extract_rois(
 
     yield add(
         f"Found {len(pending)} image(s) needing ROI extraction.\n"
-        "A drawing window will open for each one.\n"
+        "Auto-detection will be attempted first (ArUco marker → brightness fallback).\n"
+        "A drawing window opens only if auto-detection fails.\n"
         "Left-click to place vertices around the panel, Backspace/right-click to undo, Enter to confirm.\n"
     )
 
     done = 0
     for label, tiff in pending:
-        progress(done / len(pending), desc=f"Drawing ROI {done + 1}/{len(pending)}…")
-        yield add(f"[{label}]  Opening: {tiff.name}")
+        progress(done / len(pending), desc=f"Processing ROI {done + 1}/{len(pending)}…")
+        yield add(f"[{label}]  {tiff.name}")
         try:
-            capture = extract_panel_roi(tiff, interactive=True)
+            try:
+                capture = extract_panel_roi(tiff)
+                method = "auto-detected"
+            except CalibrationError:
+                yield add("  Auto-detection failed — opening drawing window…")
+                capture = extract_panel_roi(tiff, interactive=True)
+                method = "manually drawn"
             sidecar_name = tiff.stem + "_roi.json"
             yield add(
-                f"  ✓  Saved {sidecar_name}  "
+                f"  ✓  ROI {method}: {sidecar_name}  "
                 f"({capture.n_pixels_used} px, "
                 f"mean rel. refl. = {capture.mean_relative_reflectance:.5f})"
             )
