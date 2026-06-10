@@ -53,11 +53,11 @@ if not exist exiftool.exe (
     tar -xf exiftool_dl.zip
     del exiftool_dl.zip
 
-    REM exiftool ships as "exiftool(-k).exe" to discourage drag-and-drop use.
-    REM Avoid "if exist" with parentheses in the filename - CMD parser bug.
+    REM exiftool ships as exiftool-k.exe to discourage drag-and-drop use.
+    REM Parentheses in filenames inside if-blocks break CMD parser, so no parens here.
     ren "exiftool(-k).exe" exiftool.exe 2>nul
     if not exist exiftool.exe (
-        echo ERROR: Expected exiftool(-k).exe in archive but did not find it.
+        echo ERROR: exiftool.exe not found after extraction.
         echo        Contents of current directory:
         dir /b *.exe
         pause & exit /b 1
