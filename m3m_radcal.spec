@@ -60,6 +60,7 @@ a = Analysis(
     datas=[
         ("src/m3m_radcal", "m3m_radcal"),
         ("README.md", "."),
+        ("exiftool_files", "exiftool_files"),  # bundled exiftool's Perl runtime/modules
     ] + gradio_datas + rasterio_datas + httpx_datas + safehttpx_datas + groovy_datas + uvicorn_datas + cv2_datas,
     hiddenimports=m3m_hiddenimports + [
         # rasterio Cython extensions often missed by static analysis

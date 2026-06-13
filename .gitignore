@@ -27,6 +27,7 @@ Thumbs.db
 
 # Standalone exe build artifacts (downloaded/generated at build time)
 exiftool.exe
+exiftool_files/
 installer_output/
 qa_test.pdf
 

@@ -11,6 +11,16 @@ def _setup_frozen_paths() -> None:
     if getattr(sys, "frozen", False):
         meipass = Path(getattr(sys, "_MEIPASS", ""))
         os.environ["PATH"] = str(meipass) + os.pathsep + os.environ.get("PATH", "")
+
+        # The bundled exiftool.exe ships as a portable Perl build with its
+        # modules in exiftool_files/lib. Its own self-location logic fails
+        # when it's spawned (via subprocess) from inside a PyInstaller
+        # _MEIPASS extraction directory, leaving @INC empty and causing
+        # "Can't locate strict.pm in @INC". Setting PERL5LIB explicitly
+        # fixes this.
+        if sys.platform == "win32":
+            os.environ["PERL5LIB"] = str(meipass / "exiftool_files" / "lib")
+
         # console=False sets sys.stdout/stderr to None; uvicorn calls
         # sys.stdout.isatty() during logging setup and crashes without this.
         import io

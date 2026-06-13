@@ -39,6 +39,13 @@ if not exist icon.ico (
 echo.
 
 REM ---- Download exiftool (if not already present) ---------------------------
+if not exist exiftool_files (
+    if exist exiftool.exe (
+        echo ERROR: exiftool.exe is present but exiftool_files\ is missing.
+        echo        Delete exiftool.exe and re-run so both are extracted together.
+        pause & exit /b 1
+    )
+)
 if not exist exiftool.exe (
     echo Downloading exiftool 13.58...
     curl -L --progress-bar "https://exiftool.org/exiftool-13.58_64.zip" -o exiftool_dl.zip
