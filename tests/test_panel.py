@@ -14,8 +14,10 @@ import yaml
 from m3m_radcal.exceptions import CalibrationError
 from m3m_radcal.metadata import M3MImageMetadata, _parse_raw
 from m3m_radcal.panel import (
+    _TARGET_TEMPLATE,
     PanelCapture,
     PanelCertificate,
+    _aruco_roi,
     _load_sidecar,
     _mad_filter,
     _polygon_mask,
@@ -359,6 +361,63 @@ class TestExtractPanelRoi:
         lo = self._run(lo_dir, fill=5_000)
         hi = self._run(hi_dir, fill=30_000)
         assert hi.mean_relative_reflectance > lo.mean_relative_reflectance
+
+
+# ---------------------------------------------------------------------------
+# Auto ROI detection (ArUco)
+# ---------------------------------------------------------------------------
+
+
+class TestArucoRoi:
+    def test_no_marker_returns_none(self) -> None:
+        cv2 = pytest.importorskip("cv2")
+        blank = np.full((400, 400), 128, dtype=np.uint8)
+        assert _aruco_roi(blank) is None
+        del cv2
+
+    def test_target_roi_is_marker_relative(self) -> None:
+        cv2 = pytest.importorskip("cv2")
+
+        marker_size = 100
+        marker_img = cv2.aruco.generateImageMarker(
+            cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_6X6_100), 7, marker_size
+        )
+        # ArUco detection needs a light quiet zone around the marker.
+        quiet = 30
+        bordered = np.full(
+            (marker_size + 2 * quiet, marker_size + 2 * quiet), 255, dtype=np.uint8
+        )
+        bordered[quiet: quiet + marker_size, quiet: quiet + marker_size] = marker_img
+
+        # Canvas must be large relative to the marker: _aruco_roi caps
+        # maxMarkerPerimeterRate at 0.5 of the image's max dimension.
+        canvas = np.full((1000, 1000), 200, dtype=np.uint8)
+        top_left = (50, 60)  # (x, y) placement of the marker (excluding quiet zone)
+        canvas[
+            top_left[1] - quiet: top_left[1] + marker_size + quiet,
+            top_left[0] - quiet: top_left[0] + marker_size + quiet,
+        ] = bordered
+
+        polygon = _aruco_roi(canvas)
+        assert polygon is not None
+        assert len(polygon) == 4
+
+        # Derive the expected ROI from the marker's own detected corners
+        # (top-left, top-right, bottom-right, bottom-left) and _TARGET_TEMPLATE.
+        aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_6X6_100)
+        detector = cv2.aruco.ArucoDetector(aruco_dict, cv2.aruco.DetectorParameters())
+        marker_corners, _ids, _rej = detector.detectMarkers(canvas)
+        tl, tr, _br, bl = marker_corners[0].reshape(4, 2)
+        u = tr - tl
+        v = bl - tl
+        expected = [(round(tl[0] + a * u[0]), round(tl[1] + b * v[1])) for a, b in _TARGET_TEMPLATE]
+        assert polygon == expected
+
+        # Sanity check: the ROI must fall below and to the right of the
+        # marker, on the canvas, not on the marker itself.
+        marker_bottom = top_left[1] + marker_size
+        for _x, y in polygon:
+            assert y > marker_bottom
 
 
 # ---------------------------------------------------------------------------

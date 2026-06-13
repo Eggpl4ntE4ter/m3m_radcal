@@ -307,11 +307,13 @@ def _auto_roi(raw: np.ndarray) -> list[tuple[int, int]] | None:
     try:
         import cv2  # noqa: PLC0415
     except ImportError:
-        logger.debug("cv2 unavailable; skipping auto ROI detection")
         return None
 
     gray_u8 = _to_uint8(raw)
-    roi = _aruco_roi(gray_u8) or _threshold_roi(gray_u8)
+    aruco_result = _aruco_roi(gray_u8)
+    if aruco_result is not None:
+        return aruco_result
+    roi = _threshold_roi(gray_u8)
     if roi is None:
         logger.warning(
             "Auto ROI detection failed. "
@@ -320,12 +322,28 @@ def _auto_roi(raw: np.ndarray) -> list[tuple[int, int]] | None:
     return roi
 
 
-def _aruco_roi(gray_u8: np.ndarray) -> list[tuple[int, int]] | None:
-    """Locate the calibration surface using the panel's ArUco marker as an anchor.
+# Calibration target rectangle, expressed in marker-relative coordinates:
+# corner = marker_top_left + a * u + b * v, where u is the marker's top edge
+# vector (top-left -> top-right) and v is its left edge vector (top-left ->
+# bottom-left). The Sentera panel prints a gray reflectance target directly
+# below the marker; these fractions were derived from the manually-drawn ROI
+# sidecars in m3m_validation/2025-08-01_Pulses (all 4 bands, pre + post panel
+# captures) and include a margin to stay clear of the target's edges.
+_TARGET_TEMPLATE: tuple[tuple[float, float], ...] = (
+    (0.35, 1.60),
+    (0.90, 1.60),
+    (0.90, 2.05),
+    (0.35, 2.05),
+)
 
-    Detects the marker, excludes its area, then finds the largest bright
-    high-solidity region in the remainder — that region is the calibration surface.
-    Returns an inset axis-aligned rectangle as four (x, y) corners, or None.
+
+def _aruco_roi(gray_u8: np.ndarray) -> list[tuple[int, int]] | None:
+    """Locate the calibration target using the panel's ArUco marker as an anchor.
+
+    The target is a fixed gray rectangle printed directly below the marker on
+    the panel card, so its position is computed in marker-relative coordinates
+    (see _TARGET_TEMPLATE) rather than searched for independently. Returns
+    None if no marker is detected.
     """
     import cv2  # noqa: PLC0415
 
@@ -340,68 +358,25 @@ def _aruco_roi(gray_u8: np.ndarray) -> list[tuple[int, int]] | None:
         logger.debug("ArUco: no marker detected in DICT_6X6_100")
         return None
 
-    # corners[0] shape: (1, 4, 2) — outer corners of the first detected marker
-    marker_pts = corners[0].reshape(4, 2).astype(np.float32)
+    # corners[0] shape: (1, 4, 2) — outer corners of the first detected marker,
+    # ordered top-left, top-right, bottom-right, bottom-left.
+    marker_pts = corners[0].reshape(4, 2).astype(np.float64)
     logger.debug("ArUco: detected marker id=%d", int(ids.flatten()[0]))
 
-    # Exclusion zone: marker bounding box + 20 % of marker diagonal as padding
+    top_left, top_right, _bottom_right, bottom_left = marker_pts
+    u = top_right - top_left
+    v = bottom_left - top_left
+
     h, w = gray_u8.shape
-    diag = float(np.linalg.norm(marker_pts[0] - marker_pts[2]))
-    pad = max(10, int(diag * 0.20))
-    ex1 = max(0, int(marker_pts[:, 0].min()) - pad)
-    ex2 = min(w, int(marker_pts[:, 0].max()) + pad)
-    ey1 = max(0, int(marker_pts[:, 1].min()) - pad)
-    ey2 = min(h, int(marker_pts[:, 1].max()) + pad)
-
-    excl = np.zeros((h, w), dtype=np.uint8)
-    excl[ey1:ey2, ex1:ex2] = 255
-
-    # Otsu-threshold for bright regions, then subtract the marker exclusion zone
-    _, bright = cv2.threshold(gray_u8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    calib_mask = cv2.bitwise_and(bright, cv2.bitwise_not(excl))
-
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
-    calib_mask = cv2.morphologyEx(calib_mask, cv2.MORPH_CLOSE, kernel)
-    calib_mask = cv2.morphologyEx(calib_mask, cv2.MORPH_OPEN, kernel)
-
-    contours, _ = cv2.findContours(calib_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        logger.debug("ArUco: no bright region found after excluding marker")
-        return None
-
-    marker_area = float(
-        cv2.contourArea(marker_pts.reshape(4, 1, 2).astype(np.int32))
-    )
-    min_area = max(marker_area * 1.5, h * w * 0.01)
-
-    candidates = []
-    for cnt in contours:
-        area = cv2.contourArea(cnt)
-        if area < min_area:
-            continue
-        hull = cv2.convexHull(cnt)
-        hull_area = cv2.contourArea(hull)
-        solidity = area / hull_area if hull_area > 0 else 0.0
-        if solidity >= 0.75:
-            candidates.append((area, cnt))
-
-    if not candidates:
-        logger.debug("ArUco: no candidates passed area/solidity filter")
-        return None
-
-    best = max(candidates, key=lambda t: t[0])[1]
-    x, y, bw, bh = cv2.boundingRect(best)
-    inset_x = max(5, int(bw * 0.08))
-    inset_y = max(5, int(bh * 0.08))
-    logger.info(
-        "ArUco ROI: bbox=(%d,%d,%d,%d) inset=(%d,%d)", x, y, bw, bh, inset_x, inset_y
-    )
-    return [
-        (x + inset_x,      y + inset_y),
-        (x + bw - inset_x, y + inset_y),
-        (x + bw - inset_x, y + bh - inset_y),
-        (x + inset_x,      y + bh - inset_y),
+    polygon = [
+        (
+            int(np.clip(round(top_left[0] + a * u[0] + b * v[0]), 0, w - 1)),
+            int(np.clip(round(top_left[1] + a * u[1] + b * v[1]), 0, h - 1)),
+        )
+        for a, b in _TARGET_TEMPLATE
     ]
+    logger.info("ArUco ROI (marker-relative): %s", polygon)
+    return polygon
 
 
 def _threshold_roi(gray_u8: np.ndarray) -> list[tuple[int, int]] | None:
