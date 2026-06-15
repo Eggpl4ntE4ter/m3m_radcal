@@ -270,8 +270,15 @@ def _run_calibration(
         yaml.dump(cert_data, fh)
         cert_path = Path(fh.name)
 
+    # The frozen exe has no `-m` flag; re-invoke it with the hidden --_cli
+    # flag instead, which dispatches straight to the Typer app (see _main.py).
+    cli_prefix = (
+        [sys.executable, "--_cli"]
+        if getattr(sys, "frozen", False)
+        else [sys.executable, "-m", "m3m_radcal.cli"]
+    )
     cmd = [
-        sys.executable, "-m", "m3m_radcal.cli", "calibrate",
+        *cli_prefix, "calibrate",
         input_dir_str.strip(),
         output_dir_str.strip(),
         "--panel-config", str(cert_path),
