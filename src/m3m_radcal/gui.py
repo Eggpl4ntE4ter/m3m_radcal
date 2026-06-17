@@ -14,7 +14,7 @@ from typing import Generator
 import gradio as gr
 
 from m3m_radcal.calibration import CalibrationMode, CalibrationResult, calibrate_image
-from m3m_radcal.exceptions import CalibrationError
+from m3m_radcal.exceptions import CalibrationError, MetadataError
 from m3m_radcal.export import export_one_uint16
 from m3m_radcal.metadata import read_metadata_batch
 from m3m_radcal.panel import PanelCapture, PanelCertificate, extract_panel_roi
@@ -168,9 +168,9 @@ def _run_extract_rois(
                 f"({capture.n_pixels_used} px, "
                 f"mean rel. refl. = {capture.mean_relative_reflectance:.5f})"
             )
-        except CalibrationError as exc:
-            yield add(f"  ✗  Auto-detection failed: {exc}")
-            yield add(f"     Fix: m3m-radcal extract-panel-roi \"{tiff}\"")
+        except (CalibrationError, MetadataError) as exc:
+            yield add(f"  ✗  {tiff.name}: {type(exc).__name__}: {exc}")
+            yield add(f"     → Manual fallback: m3m-radcal extract-panel-roi \"{tiff}\"")
             failed.append(tiff)
         except Exception as exc:  # noqa: BLE001
             yield add(f"  ✗  {tiff.name}: {type(exc).__name__}: {exc}")

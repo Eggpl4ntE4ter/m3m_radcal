@@ -512,7 +512,7 @@ def inspect(
         f"Wavelength:        {md.central_wavelength_nm} nm  FWHM {md.bandwidth_fwhm_nm} nm",  # noqa: E501
         f"Capture time:      {md.utc_at_exposure.isoformat()}",
         f"GPS:               {md.gps_lat:+.7f} lat  {md.gps_lon:+.7f} lon"
-        f"  {md.gps_altitude_m:.1f} m ASL  RTK flag {md.rtk_flag}",
+        f"  {md.gps_altitude_m:.1f} m ASL  RTK flag {md.rtk_flag if md.rtk_flag is not None else 'n/a'}",
         f"Gimbal:            roll {md.gimbal_roll:+.1f}  pitch {md.gimbal_pitch:+.1f}"
         f"  yaw {md.gimbal_yaw:+.1f}",
         f"Flight attitude:   roll {md.flight_roll:+.1f}  pitch {md.flight_pitch:+.1f}"

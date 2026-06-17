@@ -90,7 +90,7 @@ class M3MImageMetadata:
     gps_lon: float
     gps_altitude_m: float
     relative_altitude_m: float
-    rtk_flag: int
+    rtk_flag: int | None  # absent on some pre-flight panel captures; not used in math
 
     # Attitude (NED, ZYX)
     gimbal_roll: float
@@ -169,6 +169,16 @@ def _parse_vignetting_data(raw: str | list[Any]) -> tuple[float, ...]:
         raise MetadataError(f"Non-numeric vignetting coefficient: {exc}") from exc
 
 
+def _optional_int(
+    d: dict[str, Any], key: str, label: str, path: Path
+) -> int | None:
+    val = d.get(key)
+    if val is None:
+        logger.warning("%s: optional field missing: %s (%r)", path.name, label, key)
+        return None
+    return int(val)
+
+
 def _parse_raw(d: dict[str, Any], path: Path) -> M3MImageMetadata:
     """Build M3MImageMetadata from a raw exiftool metadata dict."""
 
@@ -194,7 +204,7 @@ def _parse_raw(d: dict[str, Any], path: Path) -> M3MImageMetadata:
         gps_lon=float(req("gps_lon")),
         gps_altitude_m=float(req("abs_alt")),
         relative_altitude_m=float(req("rel_alt")),
-        rtk_flag=int(req("rtk_flag")),
+        rtk_flag=_optional_int(d, _F["rtk_flag"], "rtk_flag", path),
         gimbal_roll=float(req("gimbal_roll")),
         gimbal_pitch=float(req("gimbal_pitch")),
         gimbal_yaw=float(req("gimbal_yaw")),

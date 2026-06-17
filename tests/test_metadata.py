@@ -122,7 +122,7 @@ class TestReadMetadataUnit:
         assert isinstance(md.gps_lon, float)
         assert isinstance(md.gps_altitude_m, float)
         assert isinstance(md.relative_altitude_m, float)
-        assert isinstance(md.rtk_flag, int)
+        assert isinstance(md.rtk_flag, (int, type(None)))
         assert isinstance(md.bits_per_sample, int)
         assert isinstance(md.black_level, int)
         assert isinstance(md.sensor_gain, float)
@@ -182,6 +182,12 @@ class TestReadMetadataUnit:
         d["XMP:DroneModel"] = "M30"
         with pytest.raises(MetadataError, match="DroneModel"):
             _patched_read(d)
+
+    def test_missing_rtk_flag_returns_none(self) -> None:
+        d = copy.deepcopy(SAMPLE_EXIFTOOL_DICT)
+        del d["XMP:RtkFlag"]
+        md = _patched_read(d)
+        assert md.rtk_flag is None
 
     def test_missing_required_field_raises(self) -> None:
         d = copy.deepcopy(SAMPLE_EXIFTOOL_DICT)
