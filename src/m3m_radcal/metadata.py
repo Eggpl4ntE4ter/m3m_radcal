@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 import exiftool
 
@@ -48,7 +49,8 @@ _F = {
     "flight_roll":      "XMP:FlightRollDegree",
     "flight_pitch":     "XMP:FlightPitchDegree",
     "flight_yaw":       "XMP:FlightYawDegree",
-    # radiometric — CRITICAL: XMP:ExposureTime is microseconds, EXIF:ExposureTime is seconds
+    # radiometric — CRITICAL: XMP:ExposureTime is microseconds,
+    # EXIF:ExposureTime is seconds
     "bits_per_sample":  "EXIF:BitsPerSample",
     "black_level":      "XMP:BlackLevel",
     "sensor_gain":      "XMP:SensorGain",
@@ -148,7 +150,7 @@ def _parse_utc_at_exposure(raw: str) -> datetime:
     except ValueError as exc:
         raise MetadataError(f"Cannot parse UTCAtExposure {raw!r}: {exc}") from exc
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 
@@ -266,3 +268,35 @@ def read_metadata_batch(paths: Sequence[Path]) -> list[M3MImageMetadata]:
         results = et.get_metadata([str(p) for p in path_list], params=["-G1"])
 
     return [_parse_raw(d, p) for d, p in zip(results, path_list, strict=True)]
+
+
+def read_metadata_batch_lenient(
+    paths: Sequence[Path],
+) -> tuple[list[M3MImageMetadata], list[tuple[Path, str]]]:
+    """Parse metadata from multiple TIFFs, collecting failures instead of raising.
+
+    Unlike read_metadata_batch(), a malformed or non-M3M file does not abort
+    the whole batch. Returns (parsed, failures) where each failure is a
+    (path, reason) pair for a file that could not be parsed.
+    """
+    path_list = list(paths)
+    if not path_list:
+        return [], []
+
+    failures: list[tuple[Path, str]] = [
+        (p, "file not found") for p in path_list if not p.exists()
+    ]
+    existing = [p for p in path_list if p.exists()]
+    if not existing:
+        return [], failures
+
+    with exiftool.ExifToolHelper() as et:
+        results = et.get_metadata([str(p) for p in existing], params=["-G1"])
+
+    parsed: list[M3MImageMetadata] = []
+    for d, p in zip(results, existing, strict=True):
+        try:
+            parsed.append(_parse_raw(d, p))
+        except MetadataError as exc:
+            failures.append((p, str(exc)))
+    return parsed, failures

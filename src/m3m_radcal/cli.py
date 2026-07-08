@@ -11,7 +11,7 @@ from tqdm import tqdm
 
 from m3m_radcal.calibration import CalibrationMode, CalibrationResult, calibrate_image
 from m3m_radcal.export import export_uint16_batch, split_orthomosaic_bands
-from m3m_radcal.metadata import read_metadata, read_metadata_batch
+from m3m_radcal.metadata import read_metadata, read_metadata_batch_lenient
 from m3m_radcal.panel import (
     PanelCapture,
     PanelCertificate,
@@ -68,7 +68,7 @@ def calibrate(
         _DEFAULT_WORKERS, "--workers", help="Parallel worker processes.",
     ),
     qa_report: Path | None = typer.Option(
-        None, "--qa-report", help="Write QA report to this path (not yet implemented).",
+        None, "--qa-report", help="Write a QA PDF report to this path.",
     ),
     dry_run: bool = typer.Option(
         False, "--dry-run",
@@ -135,7 +135,11 @@ def calibrate(
 
     # Discover flight TIFFs
     typer.echo(f"Scanning {input_dir} …")
-    tiff_pairs = _discover_tiffs(input_dir, allowed_bands)
+    try:
+        tiff_pairs = _discover_tiffs(input_dir, allowed_bands)
+    except Exception as exc:
+        typer.echo(f"Error scanning {input_dir}: {exc}", err=True)
+        raise typer.Exit(1) from exc
     if not tiff_pairs:
         typer.echo(f"No matching TIFFs found in {input_dir}.", err=True)
         raise typer.Exit(1)
@@ -505,6 +509,7 @@ def inspect(
         typer.echo(f"Error reading metadata: {exc}", err=True)
         raise typer.Exit(1) from exc
 
+    rtk_s = str(md.rtk_flag) if md.rtk_flag is not None else "n/a"
     typer.echo("\n".join([
         f"File:              {md.file_path.name}",
         f"Capture UUID:      {md.capture_uuid}",
@@ -512,7 +517,7 @@ def inspect(
         f"Wavelength:        {md.central_wavelength_nm} nm  FWHM {md.bandwidth_fwhm_nm} nm",  # noqa: E501
         f"Capture time:      {md.utc_at_exposure.isoformat()}",
         f"GPS:               {md.gps_lat:+.7f} lat  {md.gps_lon:+.7f} lon"
-        f"  {md.gps_altitude_m:.1f} m ASL  RTK flag {md.rtk_flag if md.rtk_flag is not None else 'n/a'}",
+        f"  {md.gps_altitude_m:.1f} m ASL  RTK flag {rtk_s}",
         f"Gimbal:            roll {md.gimbal_roll:+.1f}  pitch {md.gimbal_pitch:+.1f}"
         f"  yaw {md.gimbal_yaw:+.1f}",
         f"Flight attitude:   roll {md.flight_roll:+.1f}  pitch {md.flight_pitch:+.1f}"
@@ -560,20 +565,21 @@ def _discover_tiffs(
     """Return (path, band_name) pairs for flight TIFFs matching allowed_bands.
 
     Uses a single batched exiftool call for efficiency on large directories.
-    Files ending in _REFL are skipped (already calibrated).
+    Files ending in _REFL are skipped (already calibrated). Files whose
+    metadata cannot be parsed (e.g. non-M3M TIFFs) are reported and skipped
+    rather than aborting the whole scan.
     """
     candidates = sorted(
         p for p in directory.glob("*.TIF") if not p.stem.endswith("_REFL")
     )
     if not candidates:
         return []
-    try:
-        all_md = read_metadata_batch(candidates)
-    except Exception:
-        return []
+    parsed, failures = read_metadata_batch_lenient(candidates)
+    for path, reason in failures:
+        typer.echo(f"  Warning: skipping {path.name}: {reason}", err=True)
     return [
         (md.file_path, md.band_name)
-        for md in all_md
+        for md in parsed
         if md.band_name in allowed_bands
     ]
 
@@ -604,7 +610,7 @@ class _WorkItem:
 
 
 def _calibrate_one(item: _WorkItem) -> CalibrationResult:
-    """Top-level worker function — must be module-level for ThreadPoolExecutor."""
+    """Worker function submitted to the thread pool for one image."""
     return calibrate_image(
         raw_image_path=item.raw_path,
         output_path=item.output_path,

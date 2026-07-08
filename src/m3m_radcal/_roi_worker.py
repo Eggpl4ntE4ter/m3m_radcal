@@ -30,11 +30,12 @@ def run(image_path: Path, result_path: Path) -> None:
     if p98 > p2:
         image = np.clip((image - p2) / (p98 - p2), 0.0, 1.0)
 
-    fig, ax = plt.subplots(figsize=(10, 8))
+    _fig, ax = plt.subplots(figsize=(10, 8))
     ax.imshow(image, cmap="gray", vmin=0, vmax=1)
     ax.set_title(
         f"{image_path.name}\n"
-        "Left-click to place vertices  •  Backspace/right-click to undo  •  Enter to confirm",
+        "Left-click to place vertices  •  Backspace/right-click to undo"
+        "  •  Enter to confirm",
         fontsize=9,
     )
     plt.tight_layout()

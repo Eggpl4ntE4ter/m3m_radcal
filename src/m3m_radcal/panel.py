@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 from dataclasses import dataclass
@@ -282,8 +283,8 @@ def _interactive_roi(image_path: Path) -> list[tuple[int, int]]:
 # Auto ROI detection (ArUco primary, brightness-threshold fallback)
 # ---------------------------------------------------------------------------
 
-# Sentera panel uses a 6×6 ArUco grid marker; confirmed by detect_panel_marker.py.
-_ARUCO_DICT_ID = 100006  # cv2.aruco.DICT_6X6_100 — set as int to avoid importing cv2 here
+# Sentera panel uses a 6×6 ArUco grid marker (cv2.aruco.DICT_6X6_100);
+# confirmed by detect_panel_marker.py.
 
 
 def _to_uint8(raw: np.ndarray) -> np.ndarray:
@@ -295,7 +296,10 @@ def _to_uint8(raw: np.ndarray) -> np.ndarray:
         p1, p99 = float(arr.min()), float(arr.max())
     if p99 <= p1:
         return np.zeros(arr.shape, dtype=np.uint8)
-    return np.clip((arr - p1) / (p99 - p1) * 255.0, 0.0, 255.0).astype(np.uint8)
+    result: np.ndarray = np.clip(
+        (arr - p1) / (p99 - p1) * 255.0, 0.0, 255.0
+    ).astype(np.uint8)
+    return result
 
 
 def _auto_roi(raw: np.ndarray) -> list[tuple[int, int]] | None:
@@ -304,9 +308,7 @@ def _auto_roi(raw: np.ndarray) -> list[tuple[int, int]] | None:
     Returns None (rather than raising) so the caller can fall back to
     interactive drawing.  Logs a warning if both methods fail.
     """
-    try:
-        import cv2  # noqa: PLC0415
-    except ImportError:
+    if importlib.util.find_spec("cv2") is None:
         return None
 
     gray_u8 = _to_uint8(raw)
@@ -345,7 +347,7 @@ def _aruco_roi(gray_u8: np.ndarray) -> list[tuple[int, int]] | None:
     (see _TARGET_TEMPLATE) rather than searched for independently. Returns
     None if no marker is detected.
     """
-    import cv2  # noqa: PLC0415
+    import cv2
 
     aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_6X6_100)
     params = cv2.aruco.DetectorParameters()
@@ -386,7 +388,7 @@ def _threshold_roi(gray_u8: np.ndarray) -> list[tuple[int, int]] | None:
     Selects the largest bright region with high solidity (≥ 0.75).
     Returns an inset axis-aligned rectangle as four (x, y) corners, or None.
     """
-    import cv2  # noqa: PLC0415
+    import cv2
 
     h, w = gray_u8.shape
 
@@ -420,7 +422,8 @@ def _threshold_roi(gray_u8: np.ndarray) -> list[tuple[int, int]] | None:
     inset_x = max(5, int(bw * 0.08))
     inset_y = max(5, int(bh * 0.08))
     logger.info(
-        "Threshold ROI: bbox=(%d,%d,%d,%d) inset=(%d,%d)", x, y, bw, bh, inset_x, inset_y
+        "Threshold ROI: bbox=(%d,%d,%d,%d) inset=(%d,%d)",
+        x, y, bw, bh, inset_x, inset_y,
     )
     return [
         (x + inset_x,      y + inset_y),

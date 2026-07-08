@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import copy
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -14,9 +14,9 @@ from m3m_radcal.metadata import (
     _parse_utc_at_exposure,
     _parse_vignetting_data,
     read_metadata,
+    read_metadata_batch_lenient,
 )
 from tests.conftest import SAMPLE_EXIFTOOL_DICT, SAMPLE_NIR_TIFF
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -31,7 +31,9 @@ def _make_et_mock(metadata_dict: dict[str, Any]) -> MagicMock:
     return mock_et
 
 
-def _patched_read(metadata_dict: dict[str, Any], path: Path | None = None) -> M3MImageMetadata:
+def _patched_read(
+    metadata_dict: dict[str, Any], path: Path | None = None
+) -> M3MImageMetadata:
     """Call read_metadata() with exiftool mocked to return metadata_dict."""
     target_path = path or SAMPLE_NIR_TIFF
     mock_et = _make_et_mock(metadata_dict)
@@ -47,14 +49,20 @@ def _patched_read(metadata_dict: dict[str, Any], path: Path | None = None) -> M3
 
 class TestParseVignettingData:
     def test_comma_separated_string(self) -> None:
-        raw = "-0.000098762, 1.647501e-06, -4.299094e-09, 6.719721e-12, -4.892132e-15, 1.369491e-18"
+        raw = (
+            "-0.000098762, 1.647501e-06, -4.299094e-09, "
+            "6.719721e-12, -4.892132e-15, 1.369491e-18"
+        )
         result = _parse_vignetting_data(raw)
         assert len(result) == 6
         assert all(isinstance(v, float) for v in result)
         assert result[0] == pytest.approx(-9.8762e-05, rel=1e-4)
 
     def test_list_input(self) -> None:
-        values = [-9.876178e-05, 1.647501e-06, -4.299094e-09, 6.719721e-12, -4.892132e-15, 1.369491e-18]
+        values = [
+            -9.876178e-05, 1.647501e-06, -4.299094e-09,
+            6.719721e-12, -4.892132e-15, 1.369491e-18,
+        ]
         result = _parse_vignetting_data(values)
         assert len(result) == 6
         assert result == tuple(values)
@@ -90,7 +98,7 @@ class TestParseUtcAtExposure:
 
     def test_result_is_utc(self) -> None:
         dt = _parse_utc_at_exposure("2025:06:11 22:00:46.781925")
-        assert dt.tzinfo == timezone.utc
+        assert dt.tzinfo == UTC
 
     def test_already_aware_preserved(self) -> None:
         dt = _parse_utc_at_exposure("2025-06-11T22:00:46+00:00")
@@ -163,10 +171,10 @@ class TestReadMetadataUnit:
 
     def test_utc_at_exposure_is_utc(self) -> None:
         md = _patched_read(SAMPLE_EXIFTOOL_DICT)
-        assert md.utc_at_exposure.tzinfo == timezone.utc
+        assert md.utc_at_exposure.tzinfo == UTC
 
     def test_exposure_time_from_xmp_not_exif(self) -> None:
-        """XMP:ExposureTime (microseconds) must be used, not EXIF:ExposureTime (seconds).
+        """XMP:ExposureTime (us) must be used, not EXIF:ExposureTime (s).
 
         SAMPLE_EXIFTOOL_DICT already contains both fields with the correct values.
         This test verifies the parsed result uses the XMP microsecond value.
@@ -213,6 +221,65 @@ class TestReadMetadataUnit:
         }
         with pytest.raises(MetadataError, match="DroneModel"):
             _patched_read(d, path=Path("some_other.TIF"))
+
+
+# ---------------------------------------------------------------------------
+# read_metadata_batch_lenient — unit tests with mocked exiftool
+# ---------------------------------------------------------------------------
+
+def _patched_batch(
+    dicts: list[dict[str, Any]], paths: list[Path]
+) -> tuple[list[M3MImageMetadata], list[tuple[Path, str]]]:
+    """Call read_metadata_batch_lenient() with exiftool mocked."""
+    mock_et = MagicMock()
+    mock_et.__enter__ = MagicMock(return_value=mock_et)
+    mock_et.__exit__ = MagicMock(return_value=False)
+    mock_et.get_metadata = MagicMock(return_value=dicts)
+    with patch("m3m_radcal.metadata.exiftool.ExifToolHelper", return_value=mock_et):
+        with patch.object(Path, "exists", return_value=True):
+            return read_metadata_batch_lenient(paths)
+
+
+class TestReadMetadataBatchLenient:
+    def test_empty_input(self) -> None:
+        assert read_metadata_batch_lenient([]) == ([], [])
+
+    def test_all_valid(self) -> None:
+        parsed, failures = _patched_batch(
+            [SAMPLE_EXIFTOOL_DICT], [SAMPLE_NIR_TIFF]
+        )
+        assert len(parsed) == 1
+        assert failures == []
+        assert parsed[0].band_name == "NIR"
+
+    def test_bad_file_skipped_not_raised(self) -> None:
+        """A non-M3M file must be reported as a failure, not abort the batch."""
+        bad = copy.deepcopy(SAMPLE_EXIFTOOL_DICT)
+        bad["XMP:DroneModel"] = "M30"
+        parsed, failures = _patched_batch(
+            [SAMPLE_EXIFTOOL_DICT, bad],
+            [SAMPLE_NIR_TIFF, Path("bad.TIF")],
+        )
+        assert len(parsed) == 1
+        assert len(failures) == 1
+        assert failures[0][0] == Path("bad.TIF")
+        assert "DroneModel" in failures[0][1]
+
+    def test_missing_field_skipped_not_raised(self) -> None:
+        bad = copy.deepcopy(SAMPLE_EXIFTOOL_DICT)
+        del bad["XMP:Irradiance"]
+        parsed, failures = _patched_batch(
+            [SAMPLE_EXIFTOOL_DICT, bad],
+            [SAMPLE_NIR_TIFF, Path("bad.TIF")],
+        )
+        assert len(parsed) == 1
+        assert len(failures) == 1
+        assert "irradiance" in failures[0][1]
+
+    def test_missing_file_reported(self) -> None:
+        parsed, failures = read_metadata_batch_lenient([Path("nonexistent.TIF")])
+        assert parsed == []
+        assert failures == [(Path("nonexistent.TIF"), "file not found")]
 
 
 # ---------------------------------------------------------------------------

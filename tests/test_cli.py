@@ -129,8 +129,8 @@ class TestDiscoverTiffs:
         green_md = _parse_raw(green_d, green_path)
 
         with patch(
-            "m3m_radcal.cli.read_metadata_batch",
-            return_value=[nir_md, green_md],
+            "m3m_radcal.cli.read_metadata_batch_lenient",
+            return_value=([nir_md, green_md], []),
         ):
             result = _discover_tiffs(tmp_path, {"NIR"})
 
@@ -139,7 +139,9 @@ class TestDiscoverTiffs:
 
     def test_skips_refl_files(self, tmp_path: Path) -> None:
         (tmp_path / "img_REFL.TIF").touch()
-        with patch("m3m_radcal.cli.read_metadata_batch", return_value=[]):
+        with patch(
+            "m3m_radcal.cli.read_metadata_batch_lenient", return_value=([], [])
+        ):
             result = _discover_tiffs(tmp_path, {"NIR"})
         assert result == []
 
@@ -151,9 +153,25 @@ class TestDiscoverTiffs:
         p = tmp_path / "img.TIF"
         p.touch()
         md = _make_metadata(p)
-        with patch("m3m_radcal.cli.read_metadata_batch", return_value=[md]):
+        with patch(
+            "m3m_radcal.cli.read_metadata_batch_lenient", return_value=([md], [])
+        ):
             result = _discover_tiffs(tmp_path, {"NIR"})
         assert result == [(p, "NIR")]
+
+    def test_unparseable_file_skipped_with_warning(self, tmp_path: Path) -> None:
+        """A bad TIFF must be skipped (with a warning), not abort discovery."""
+        good = tmp_path / "img.TIF"
+        bad = tmp_path / "not_dji.TIF"
+        good.touch()
+        bad.touch()
+        md = _make_metadata(good)
+        with patch(
+            "m3m_radcal.cli.read_metadata_batch_lenient",
+            return_value=([md], [(bad, "DroneModel is 'M30'")]),
+        ):
+            result = _discover_tiffs(tmp_path, {"NIR"})
+        assert result == [(good, "NIR")]
 
 
 # ---------------------------------------------------------------------------

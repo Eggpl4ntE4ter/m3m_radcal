@@ -410,7 +410,10 @@ class TestArucoRoi:
         tl, tr, _br, bl = marker_corners[0].reshape(4, 2)
         u = tr - tl
         v = bl - tl
-        expected = [(round(tl[0] + a * u[0]), round(tl[1] + b * v[1])) for a, b in _TARGET_TEMPLATE]
+        expected = [
+            (round(tl[0] + a * u[0]), round(tl[1] + b * v[1]))
+            for a, b in _TARGET_TEMPLATE
+        ]
         assert polygon == expected
 
         # Sanity check: the ROI must fall below and to the right of the

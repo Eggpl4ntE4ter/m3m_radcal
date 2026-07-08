@@ -28,4 +28,5 @@ def normalize_to_radiance(
     # I_radiance = I_devignetted / (SensorGain × ExposureTime_s)
     exposure_s = np.float32(metadata.exposure_time_us / 1e6)
     gain = np.float32(metadata.sensor_gain)
-    return i_norm / (gain * exposure_s)
+    result: np.ndarray = i_norm / (gain * exposure_s)
+    return result

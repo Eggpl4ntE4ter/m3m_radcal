@@ -51,11 +51,12 @@ select = [
     "RUF",            # ruff-specific
 ]
 ignore = [
-    "ANN101",  # missing self annotation
-    "ANN102",  # missing cls annotation
     "ANN401",  # Any is fine in some places
     "B008",    # Typer requires function calls in argument defaults
 ]
+# Math notation used deliberately in docstrings/comments to mirror the DJI
+# guide equations (×, ρ, σ) and typographic en dashes.
+allowed-confusables = ["×", "–", "ρ", "σ"]
 
 [tool.mypy]
 python_version = "3.12"

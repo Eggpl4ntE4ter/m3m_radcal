@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Generator
 from pathlib import Path
-from typing import Generator
 
 import gradio as gr
 
-from m3m_radcal.calibration import CalibrationMode, CalibrationResult, calibrate_image
+from m3m_radcal.calibration import CalibrationMode, CalibrationResult
 from m3m_radcal.exceptions import CalibrationError, MetadataError
 from m3m_radcal.export import export_one_uint16
 from m3m_radcal.metadata import read_metadata_batch
@@ -170,9 +170,11 @@ def _run_extract_rois(
             )
         except (CalibrationError, MetadataError) as exc:
             yield add(f"  ✗  {tiff.name}: {type(exc).__name__}: {exc}")
-            yield add(f"     → Manual fallback: m3m-radcal extract-panel-roi \"{tiff}\"")
+            yield add(
+                f'     → Manual fallback: m3m-radcal extract-panel-roi "{tiff}"'
+            )
             failed.append(tiff)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             yield add(f"  ✗  {tiff.name}: {type(exc).__name__}: {exc}")
             failed.append(tiff)
         done += 1
@@ -252,7 +254,8 @@ def _run_calibration(
 
     yield (
         "Starting calibration…",
-        f"Panel: {_BUILTIN_PANEL.panel_serial}  (certified {_BUILTIN_PANEL.calibration_date})\n"
+        f"Panel: {_BUILTIN_PANEL.panel_serial}  "
+        f"(certified {_BUILTIN_PANEL.calibration_date})\n"
         f"Mode: {mode_str}  |  Input: {input_dir_str.strip()}\n"
         "Launching calibration process…",
         _empty,
@@ -489,7 +492,8 @@ def _calibrate_tab() -> None:
     p = _BUILTIN_PANEL
     gr.Markdown("## Calibrate Flight")
     gr.Markdown(
-        "Convert raw DJI Mavic 3M multispectral TIFFs to surface reflectance GeoTIFFs.\n\n"
+        "Convert raw DJI Mavic 3M multispectral TIFFs to surface reflectance "
+        "GeoTIFFs.\n\n"
         "Follow the two steps below in order."
     )
 
@@ -537,16 +541,18 @@ def _calibrate_tab() -> None:
         # Step 1 — ROI extraction
         gr.Markdown(
             "### Step 1 — Detect Panel ROIs\n"
-            "Click once per flight to auto-detect the calibration surface on each panel image "
-            "using the panel's ArUco marker. Detected ROIs are saved automatically and reused "
-            "on future runs. Images with existing ROIs are skipped.\n\n"
-            "If any image fails, the log will show a `m3m-radcal extract-panel-roi` command "
-            "to draw that ROI manually."
+            "Click once per flight to auto-detect the calibration surface on "
+            "each panel image using the panel's ArUco marker. Detected ROIs "
+            "are saved automatically and reused on future runs. Images with "
+            "existing ROIs are skipped.\n\n"
+            "If any image fails, the log will show a "
+            "`m3m-radcal extract-panel-roi` command to draw that ROI manually."
         )
         extract_btn = gr.Button("Detect Panel ROIs", size="md")
         roi_status_box = gr.Textbox(label="Step 1 status", interactive=False, lines=1)
         roi_log_box = gr.Textbox(
-            label="Step 1 log", lines=6, max_lines=12, interactive=False, autoscroll=True
+            label="Step 1 log", lines=6, max_lines=12, interactive=False,
+            autoscroll=True,
         )
 
         extract_btn.click(
@@ -638,7 +644,8 @@ def _calibrate_tab() -> None:
 def _export_tab() -> None:
     gr.Markdown("## Export for WebODM")
     gr.Markdown(
-        "Convert calibrated Float32 reflectance TIFFs to UInt16 for WebODM compatibility.\n\n"
+        "Convert calibrated Float32 reflectance TIFFs to UInt16 for WebODM "
+        "compatibility.\n\n"
         "> **Note:** This conversion is lossy (~0.0015% quantisation error). "
         "Use only if your WebODM installation cannot accept Float32 inputs. "
         "The Float32 outputs from calibration are the authoritative products."
@@ -683,6 +690,7 @@ def _export_tab() -> None:
 
 
 def build_ui() -> gr.Blocks:
+    demo: gr.Blocks
     with gr.Blocks(title="m3m-radcal  ·  Multispectral Calibration") as demo:
         gr.Markdown("# m3m-radcal  —  Multispectral Calibration")
         with gr.Tabs():

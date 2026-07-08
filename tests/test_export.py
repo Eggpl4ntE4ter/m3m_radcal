@@ -278,7 +278,9 @@ class TestSplitOrthomosaicBands:
     def test_crs_preserved(self, tmp_path: Path) -> None:
         crs = CRS.from_epsg(4326)
         tf = from_bounds(-1.0, -1.0, 1.0, 1.0, _SHAPE[1], _SHAPE[0])
-        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=2, crs=crs, transform=tf)
+        src = _write_multiband_tiff(
+            tmp_path / "ortho.tif", bands=2, crs=crs, transform=tf
+        )
         out = tmp_path / "out"
         for p in split_orthomosaic_bands(src, ["NIR", "Red"], out):
             with rasterio.open(p) as dst:
@@ -287,7 +289,9 @@ class TestSplitOrthomosaicBands:
     def test_transform_preserved(self, tmp_path: Path) -> None:
         crs = CRS.from_epsg(32612)
         tf = from_bounds(300000.0, 5000000.0, 300100.0, 5000100.0, _SHAPE[1], _SHAPE[0])
-        src = _write_multiband_tiff(tmp_path / "ortho.tif", bands=2, crs=crs, transform=tf)
+        src = _write_multiband_tiff(
+            tmp_path / "ortho.tif", bands=2, crs=crs, transform=tf
+        )
         out = tmp_path / "out"
         for p in split_orthomosaic_bands(src, ["NIR", "Red"], out):
             with rasterio.open(p) as dst:
