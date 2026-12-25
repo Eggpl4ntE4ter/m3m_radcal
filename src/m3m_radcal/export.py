@@ -1,17 +1,27 @@
 from __future__ import annotations
 
 import logging
-import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-import numpy as np
 import rasterio
 
-logger = logging.getLogger(__name__)
+from m3m_radcal.io_geotiff import (
+    NODATA_UINT16,
+    SCALE_FACTOR,
+    _copy_exif_gps,
+    to_uint16,
+)
 
-SCALE_FACTOR: int = 65535
-NODATA_UINT16: int = 0
+__all__ = [
+    "NODATA_UINT16",
+    "SCALE_FACTOR",
+    "export_one_uint16",
+    "export_uint16_batch",
+    "split_orthomosaic_bands",
+]
+
+logger = logging.getLogger(__name__)
 
 
 def export_one_uint16(input_path: Path, output_path: Path) -> None:
@@ -31,8 +41,7 @@ def export_one_uint16(input_path: Path, output_path: Path) -> None:
         xmp = (src.tags(ns="xml:XMP") or {}).get("xml:XMP", "")
         gcps, gcps_crs = src.gcps
 
-    data_clipped = np.clip(data.astype(np.float32), 0.0, 1.0)
-    uint16 = (data_clipped * SCALE_FACTOR).astype(np.uint16)
+    uint16 = to_uint16(data)
 
     profile.update(dtype="uint16", nodata=NODATA_UINT16, compress="lzw")
 
@@ -45,24 +54,6 @@ def export_one_uint16(input_path: Path, output_path: Path) -> None:
 
     _copy_exif_gps(input_path, output_path)
     logger.debug("Exported UInt16: %s -> %s", input_path.name, output_path.name)
-
-
-def _copy_exif_gps(src: Path, dst: Path) -> None:
-    """Copy EXIF GPS IFD from src to dst via exiftool.
-
-    ODM reads GPS from the EXIF GPS IFD, not from XMP. Rasterio does not
-    copy EXIF IFDs when writing new TIFFs, so we transfer them explicitly.
-    Silently skips if exiftool is unavailable or src has no GPS tags.
-    """
-    try:
-        subprocess.run(
-            ["exiftool", "-TagsFromFile", str(src),
-             "-GPS:All", "-overwrite_original", str(dst)],
-            check=True,
-            capture_output=True,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        logger.warning("Could not copy EXIF GPS to %s", dst.name)
 
 
 def export_uint16_batch(

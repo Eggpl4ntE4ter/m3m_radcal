@@ -1,17 +1,27 @@
 from __future__ import annotations
 
 import logging
-import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+import warnings
 from pathlib import Path
 
 import typer
+from rasterio.errors import NotGeoreferencedWarning
 from tqdm import tqdm
 
-from m3m_radcal.calibration import CalibrationMode, CalibrationResult, calibrate_image
+from m3m_radcal.batch import (
+    DEFAULT_WORKERS,
+    Flight,
+    Level,
+    VignetteCenter,
+    calibrate_flight,
+    check_flight,
+    load_flight,
+    load_panels,
+)
+from m3m_radcal.batch import output_path as _output_path
+from m3m_radcal.calibration import CalibrationMode, CalibrationResult
 from m3m_radcal.export import export_uint16_batch, split_orthomosaic_bands
-from m3m_radcal.metadata import read_metadata, read_metadata_batch
+from m3m_radcal.metadata import read_metadata
 from m3m_radcal.panel import (
     PanelCapture,
     PanelCertificate,
@@ -19,6 +29,9 @@ from m3m_radcal.panel import (
     _sidecar_path,
     extract_panel_roi,
 )
+
+# Raw M3M frames are never georeferenced; the warning only hides real messages.
+warnings.filterwarnings("ignore", category=NotGeoreferencedWarning)
 
 app = typer.Typer(
     name="m3m-radcal",
@@ -34,7 +47,8 @@ _BAND_CODES: dict[str, str] = {
     "NIR": "NIR",
 }
 
-_DEFAULT_WORKERS: int = max(1, (os.cpu_count() or 2) // 2)
+_DEFAULT_WORKERS: int = DEFAULT_WORKERS
+_LEVEL_MARK = {Level.OK: "  ok   ", Level.WARN: "  WARN ", Level.FAIL: "  FAIL "}
 
 
 # ---------------------------------------------------------------------------
@@ -65,10 +79,19 @@ def calibrate(
         help="Comma-separated band codes to process (G, R, RE, NIR).",
     ),
     workers: int = typer.Option(
-        _DEFAULT_WORKERS, "--workers", help="Parallel worker processes.",
+        _DEFAULT_WORKERS, "--workers", help="Images processed at the same time.",
     ),
     qa_report: Path | None = typer.Option(
-        None, "--qa-report", help="Write QA report to this path (not yet implemented).",
+        None, "--qa-report", help="Write a QA PDF report to this path.",
+    ),
+    uint16_dir: Path | None = typer.Option(
+        None, "--uint16-dir",
+        help="Also write UInt16 copies for native Windows WebODM to this folder.",
+    ),
+    vignette_center: VignetteCenter = typer.Option(
+        VignetteCenter.OPTICAL, "--vignette-center",
+        help="Vignetting centre: optical (DJI guide) or camera (used by ODM). "
+             "See the compare-vignette command.",
     ),
     dry_run: bool = typer.Option(
         False, "--dry-run",
@@ -118,94 +141,53 @@ def calibrate(
             typer.echo(f"Error loading panel config: {exc}", err=True)
             raise typer.Exit(1) from exc
 
-    # Load panel captures (keyed by band name)
-    pre_captures: dict[str, PanelCapture] = {}
-    post_captures: dict[str, PanelCapture] = {}
-    if panel_pre is not None and panel_post is not None:
-        try:
-            pre_captures = _load_panel_captures(panel_pre)
-            post_captures = _load_panel_captures(panel_post)
-        except Exception as exc:
-            typer.echo(f"Error loading panel captures: {exc}", err=True)
-            raise typer.Exit(1) from exc
-        typer.echo(
-            f"Pre-panel bands:  {sorted(pre_captures)}\n"
-            f"Post-panel bands: {sorted(post_captures)}"
-        )
+    if not input_dir.is_dir():
+        typer.echo(f"Error: {input_dir} is not a directory.", err=True)
+        raise typer.Exit(1)
 
-    # Discover flight TIFFs
     typer.echo(f"Scanning {input_dir} …")
-    tiff_pairs = _discover_tiffs(input_dir, allowed_bands)
-    if not tiff_pairs:
+    try:
+        flight: Flight = load_flight(
+            input_dir, mode, certificate, panel_pre, panel_post,
+            allowed_bands, vignette_center,
+        )
+    except Exception as exc:
+        typer.echo(f"Error reading inputs: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if not flight.images:
+        for path, reason in flight.problems[:5]:
+            typer.echo(f"  {path.name}: {reason}", err=True)
         typer.echo(f"No matching TIFFs found in {input_dir}.", err=True)
         raise typer.Exit(1)
-    typer.echo(f"Found {len(tiff_pairs)} image(s).")
+
+    checks = check_flight(flight, output_dir, uint16=uint16_dir is not None)
+    for check in checks:
+        typer.echo(_LEVEL_MARK[check.level] + check.text)
+    if any(c.level is Level.FAIL for c in checks):
+        typer.echo("Fix the FAIL items above, then run again.", err=True)
+        raise typer.Exit(1)
 
     if dry_run:
-        for raw_path, band in tiff_pairs:
-            out = _output_path(output_dir, raw_path)
-            typer.echo(f"  [dry-run] {raw_path.name}  ({band})  ->  {out.name}")
+        for md in flight.images:
+            out = _output_path(output_dir, md.file_path)
+            typer.echo(f"  [dry-run] {md.file_path.name}  ({md.band_name})  ->  {out.name}")
         typer.echo("Dry-run complete — no files written.")
         return
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # Build work list (skip images missing a panel for their band)
-    work: list[_WorkItem] = []
-    for raw_path, band in tiff_pairs:
-        pre = pre_captures.get(band)
-        post = post_captures.get(band)
-        if needs_panel and (pre is None or post is None):
-            typer.echo(
-                f"  Warning: no panel captures for band {band!r} — "
-                f"skipping {raw_path.name}",
-                err=True,
-            )
-            continue
-        work.append(
-            _WorkItem(
-                raw_path=raw_path,
-                output_path=_output_path(output_dir, raw_path),
-                mode=mode,
-                panel_certificate=certificate,
-                panel_pre=pre,
-                panel_post=post,
-            )
-        )
-
-    if not work:
-        typer.echo("No images remain after filtering — nothing to do.", err=True)
-        raise typer.Exit(1)
-
     results: list[CalibrationResult] = []
     errors = 0
-
-    with tqdm(total=len(work), unit="img", desc="Calibrating") as pbar:
-        if workers == 1:
-            for item in work:
-                try:
-                    results.append(_calibrate_one(item))
-                except Exception as exc:
-                    logging.getLogger(__name__).error(
-                        "Failed %s: %s", item.raw_path.name, exc
-                    )
-                    errors += 1
-                finally:
-                    pbar.update(1)
-        else:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                fut_map = {pool.submit(_calibrate_one, item): item for item in work}
-                for fut in as_completed(fut_map):
-                    item = fut_map[fut]
-                    try:
-                        results.append(fut.result())
-                    except Exception as exc:
-                        logging.getLogger(__name__).error(
-                            "Failed %s: %s", item.raw_path.name, exc
-                        )
-                        errors += 1
-                    finally:
-                        pbar.update(1)
+    with tqdm(total=len(flight.images), unit="img", desc="Calibrating") as pbar:
+        for outcome in calibrate_flight(
+            flight, output_dir, uint16_dir=uint16_dir, workers=workers
+        ):
+            if outcome.result is not None:
+                results.append(outcome.result)
+            else:
+                logging.getLogger(__name__).error(
+                    "Failed %s: %s", outcome.path.name, outcome.error
+                )
+                errors += 1
+            pbar.update(1)
 
     suspect = sum(1 for r in results if r.attitude_suspect)
     typer.echo(
@@ -220,13 +202,46 @@ def calibrate(
                 output_path=qa_report,
                 results=results,
                 panel_certificate=certificate,
-                pre_captures=pre_captures,
-                post_captures=post_captures,
+                pre_captures=flight.pre.captures,
+                post_captures=flight.post.captures,
                 mode=mode,
             )
             typer.echo(f"QA report saved: {qa_report}")
         except Exception as exc:
             typer.echo(f"Warning: QA report failed: {exc}", err=True)
+    if errors:
+        raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------------------
+# compare-vignette
+# ---------------------------------------------------------------------------
+
+
+@app.command(name="compare-vignette")
+def compare_vignette_cmd(
+    input_dir: Path = typer.Argument(..., help="Folder of raw flight TIFFs."),
+    max_images: int = typer.Option(60, "--max-images", help="Photos to use per band."),
+) -> None:
+    """Show which vignetting centre leaves this camera's photos more even.
+
+    Needs a normal mapping flight: with fewer than about 30 photos per band the
+    result reflects what was on the ground, not the lens.
+    """
+    from m3m_radcal.vignette_check import compare_centers
+
+    flight = load_flight(input_dir, CalibrationMode.DLS_ONLY)
+    if not flight.images:
+        typer.echo(f"No matching TIFFs found in {input_dir}.", err=True)
+        raise typer.Exit(1)
+    typer.echo("Unevenness left after correction (lower is better):")
+    for c in compare_centers(flight.images, max_images):
+        few = "  (too few photos to trust)" if c.n_images < 30 else ""
+        typer.echo(
+            f"  {c.band:<8} optical {c.unevenness_pct[VignetteCenter.OPTICAL]:5.1f}%   "
+            f"camera {c.unevenness_pct[VignetteCenter.CAMERA]:5.1f}%   "
+            f"-> {c.flatter.value}  [{c.n_images} photos]{few}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -430,13 +445,13 @@ def qa(
     post_captures: dict[str, PanelCapture] = {}
     if panel_pre is not None:
         try:
-            pre_captures = _load_panel_captures(panel_pre)
+            pre_captures = load_panels(panel_pre).captures
         except Exception as exc:
             typer.echo(f"Error loading pre-flight panel: {exc}", err=True)
             raise typer.Exit(1) from exc
     if panel_post is not None:
         try:
-            post_captures = _load_panel_captures(panel_post)
+            post_captures = load_panels(panel_post).captures
         except Exception as exc:
             typer.echo(f"Error loading post-flight panel: {exc}", err=True)
             raise typer.Exit(1) from exc
@@ -548,71 +563,6 @@ def _parse_bands(bands_str: str) -> set[str]:
         if code in _BAND_CODES:
             names.add(_BAND_CODES[code])
     return names
-
-
-def _output_path(output_dir: Path, raw_path: Path) -> Path:
-    return output_dir / (raw_path.stem + "_REFL" + raw_path.suffix)
-
-
-def _discover_tiffs(
-    directory: Path, allowed_bands: set[str]
-) -> list[tuple[Path, str]]:
-    """Return (path, band_name) pairs for flight TIFFs matching allowed_bands.
-
-    Uses a single batched exiftool call for efficiency on large directories.
-    Files ending in _REFL are skipped (already calibrated).
-    """
-    candidates = sorted(
-        p for p in directory.glob("*.TIF") if not p.stem.endswith("_REFL")
-    )
-    if not candidates:
-        return []
-    try:
-        all_md = read_metadata_batch(candidates)
-    except Exception:
-        return []
-    return [
-        (md.file_path, md.band_name)
-        for md in all_md
-        if md.band_name in allowed_bands
-    ]
-
-
-def _load_panel_captures(directory: Path) -> dict[str, PanelCapture]:
-    """Discover panel TIFFs with ROI sidecars, return {band_name: PanelCapture}.
-
-    Expects one TIFF + sidecar (<stem>_roi.json) per band in the directory.
-    """
-    captures: dict[str, PanelCapture] = {}
-    for tiff in sorted(directory.glob("*.TIF")):
-        sidecar = tiff.with_name(tiff.stem + "_roi.json")
-        if not sidecar.exists():
-            continue
-        capture = extract_panel_roi(tiff)  # auto-discovers sidecar
-        captures[capture.band] = capture
-    return captures
-
-
-@dataclass
-class _WorkItem:
-    raw_path: Path
-    output_path: Path
-    mode: CalibrationMode
-    panel_certificate: PanelCertificate | None
-    panel_pre: PanelCapture | None
-    panel_post: PanelCapture | None
-
-
-def _calibrate_one(item: _WorkItem) -> CalibrationResult:
-    """Top-level worker function — must be module-level for ThreadPoolExecutor."""
-    return calibrate_image(
-        raw_image_path=item.raw_path,
-        output_path=item.output_path,
-        mode=item.mode,
-        panel_certificate=item.panel_certificate,
-        panel_pre=item.panel_pre,
-        panel_post=item.panel_post,
-    )
 
 
 if __name__ == "__main__":

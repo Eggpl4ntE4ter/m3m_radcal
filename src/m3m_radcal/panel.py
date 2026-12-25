@@ -15,7 +15,7 @@ from m3m_radcal.exceptions import CalibrationError
 from m3m_radcal.exposure import normalize_to_radiance
 from m3m_radcal.io_geotiff import read_raw_image
 from m3m_radcal.irradiance import normalize_by_irradiance
-from m3m_radcal.metadata import read_metadata
+from m3m_radcal.metadata import M3MImageMetadata, read_metadata
 from m3m_radcal.vignette import apply_vignetting
 
 logger = logging.getLogger(__name__)
@@ -72,6 +72,8 @@ def extract_panel_roi(
     panel_image_path: Path,
     roi_polygon: list[tuple[int, int]] | None = None,
     interactive: bool = False,
+    metadata: M3MImageMetadata | None = None,
+    initial_polygon: list[tuple[int, int]] | None = None,
 ) -> PanelCapture:
     """Extract panel ROI and compute mean relative reflectance (Steps 1-5).
 
@@ -82,6 +84,9 @@ def extract_panel_roi(
        and save the result to the sidecar for future runs.
     4. Raise CalibrationError if none of the above succeeds.
 
+    metadata, if already read, saves an exiftool call.  initial_polygon is shown
+    as a starting outline in the interactive window (e.g. the previous band's).
+
     Outlier rejection: drops pixels outside median +/- 2 x MAD.
     """
     if roi_polygon is None:
@@ -90,9 +95,9 @@ def extract_panel_roi(
             roi_polygon = _load_sidecar(sidecar)
             logger.info("Loaded ROI sidecar: %s", sidecar)
         elif interactive:
-            roi_polygon = _interactive_roi(panel_image_path)
-            meta_for_sidecar = read_metadata(panel_image_path)
-            _save_sidecar(sidecar, roi_polygon, meta_for_sidecar.utc_at_exposure)
+            roi_polygon = _interactive_roi(panel_image_path, initial_polygon)
+            metadata = metadata or read_metadata(panel_image_path)
+            _save_sidecar(sidecar, roi_polygon, metadata.utc_at_exposure)
             logger.info("Saved ROI sidecar: %s", sidecar)
         else:
             raise CalibrationError(
@@ -101,7 +106,7 @@ def extract_panel_roi(
                 "m3m-radcal extract-panel-roi first."
             )
 
-    metadata = read_metadata(panel_image_path)
+    metadata = metadata or read_metadata(panel_image_path)
     raw = read_raw_image(panel_image_path)
 
     # Pipeline Steps 1-5: black level → exposure → vignetting → DLS2
@@ -175,13 +180,21 @@ def _polygon_mask(
     Polygon coordinates are (x, y) in pixel space (column, row).
     """
     height, width = shape
+    mask = np.zeros((height, width), dtype=bool)
+    # Only test pixels inside the polygon's bounding box: a panel covers well
+    # under 1% of a 5 MP frame.
+    xs, ys = zip(*polygon, strict=True)
+    x0, x1 = max(0, int(min(xs)) - 1), min(width, int(max(xs)) + 2)
+    y0, y1 = max(0, int(min(ys)) - 1), min(height, int(max(ys)) + 2)
+    if x0 >= x1 or y0 >= y1:
+        return mask
     x_grid, y_grid = np.meshgrid(
-        np.arange(width, dtype=np.float64),
-        np.arange(height, dtype=np.float64),
+        np.arange(x0, x1, dtype=np.float64), np.arange(y0, y1, dtype=np.float64)
     )
-    points = np.c_[x_grid.ravel(), y_grid.ravel()]
     path = MplPath([(float(x), float(y)) for x, y in polygon])
-    return path.contains_points(points).reshape(height, width)
+    inside = path.contains_points(np.c_[x_grid.ravel(), y_grid.ravel()])
+    mask[y0:y1, x0:x1] = inside.reshape(x_grid.shape)
+    return mask
 
 
 def _mad_filter(values: np.ndarray, k: float = 2.0) -> np.ndarray:
@@ -230,7 +243,9 @@ def _save_sidecar(
     sidecar_path.write_text(json.dumps(payload, indent=2))
 
 
-def _interactive_roi(image_path: Path) -> list[tuple[int, int]]:
+def _interactive_roi(
+    image_path: Path, initial_polygon: list[tuple[int, int]] | None = None
+) -> list[tuple[int, int]]:
     """Open a matplotlib window for the user to draw a polygon ROI.
 
     Spawns a subprocess (_roi_worker) so the TkAgg event loop runs on its own
@@ -238,7 +253,6 @@ def _interactive_roi(image_path: Path) -> list[tuple[int, int]]:
     pool). Raises CalibrationError if the window is closed with fewer than 3
     vertices.
     """
-    import json
     import subprocess
     import sys
     import tempfile
@@ -246,7 +260,8 @@ def _interactive_roi(image_path: Path) -> list[tuple[int, int]]:
     with tempfile.NamedTemporaryFile(
         suffix=".json", delete=False, mode="w", encoding="utf-8"
     ) as fh:
-        fh.write("[]")
+        # The worker reads its starting outline from here and overwrites it.
+        json.dump({"initial": initial_polygon or []}, fh)
         result_path = Path(fh.name)
 
     try:
@@ -259,9 +274,9 @@ def _interactive_roi(image_path: Path) -> list[tuple[int, int]]:
                    str(image_path), str(result_path)]
 
         subprocess.run(cmd, check=False)
-        vertices_raw: list[list[float]] = json.loads(
-            result_path.read_text(encoding="utf-8")
-        )
+        answer = json.loads(result_path.read_text(encoding="utf-8"))
+        # Still a dict means the window was closed without confirming.
+        vertices_raw: list[list[float]] = answer if isinstance(answer, list) else []
     finally:
         result_path.unlink(missing_ok=True)
 

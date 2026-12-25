@@ -9,11 +9,22 @@ from typing import Any
 import numpy as np
 import rasterio
 
+from m3m_radcal.exif import ExifCopyError, copy_exif
 from m3m_radcal.metadata import M3MImageMetadata
 
 logger = logging.getLogger(__name__)
 
 NODATA: float = -9999.0
+
+# UInt16 copies for native Windows WebODM: 0.0-1.0 -> 0-65535, nodata -> 0.
+SCALE_FACTOR: int = 65535
+NODATA_UINT16: int = 0
+
+
+def to_uint16(reflectance: np.ndarray) -> np.ndarray:
+    """Clip reflectance to [0, 1] and scale to UInt16 (NODATA becomes 0)."""
+    clipped = np.clip(reflectance.astype(np.float32), 0.0, 1.0)
+    return (clipped * SCALE_FACTOR).astype(np.uint16)
 
 
 def read_raw_image(path: Path) -> np.ndarray:
@@ -27,10 +38,14 @@ def write_calibrated_image(
     reflectance_image: np.ndarray,
     source_metadata: M3MImageMetadata,
     calibration_info: dict[str, Any],
+    uint16_path: Path | None = None,
 ) -> None:
     """Write a 32-bit float GeoTIFF with reflectance values.
 
     Pixel data is written by rasterio (LZW-compressed, nodata=-9999).
+    If uint16_path is given, a UInt16 copy for native Windows WebODM is written
+    in the same pass; it is identical to running export-uint16 afterwards.
+
     XMP is copied from the source in a single rasterio pass and the
     m3m_radcal:Calibrated tag is injected into the raw XMP string.
 
@@ -50,34 +65,44 @@ def write_calibrated_image(
 
     xmp_out = _inject_calibration_xmp(xmp_str, calibration_info) if xmp_str else xmp_str
 
-    with rasterio.open(
-        output_path,
-        mode="w",
-        driver="GTiff",
-        height=image.shape[0],
-        width=image.shape[1],
-        count=1,
-        dtype=np.float32,
-        crs=crs,
-        transform=transform,
-        nodata=NODATA,
-        compress="lzw",
-    ) as dst:
-        dst.write(image, 1)
-        if xmp_out:
-            dst.update_tags(ns="xml:XMP", **{"xml:XMP": xmp_out})
+    outputs: list[tuple[Path, np.ndarray, float]] = [(output_path, image, NODATA)]
+    if uint16_path is not None:
+        uint16_path.parent.mkdir(parents=True, exist_ok=True)
+        outputs.append((uint16_path, to_uint16(image), NODATA_UINT16))
 
-    _copy_exif_gps(source_path, output_path)
+    for path, data, nodata in outputs:
+        with rasterio.open(
+            path,
+            mode="w",
+            driver="GTiff",
+            height=data.shape[0],
+            width=data.shape[1],
+            count=1,
+            dtype=data.dtype,
+            crs=crs,
+            transform=transform,
+            nodata=nodata,
+            compress="lzw",
+        ) as dst:
+            dst.write(data, 1)
+            if xmp_out:
+                dst.update_tags(ns="xml:XMP", **{"xml:XMP": xmp_out})
+        _copy_exif_gps(source_path, path)
     logger.debug("Wrote calibrated GeoTIFF: %s", output_path)
 
 
 def _copy_exif_gps(src: Path, dst: Path) -> None:
-    """Copy EXIF GPS IFD from src to dst via exiftool.
+    """Copy EXIF (GPS, focal length, camera, time) from src to dst.
 
-    ODM reads GPS from the EXIF GPS IFD, not from XMP. Rasterio does not
-    copy EXIF IFDs when writing new TIFFs, so we transfer them explicitly.
-    Silently skips if exiftool is unavailable or src has no GPS tags.
+    ODM reads GPS from the EXIF GPS IFD, not from XMP, and rasterio does not
+    copy EXIF IFDs.  The in-process copy handles DJI's files; exiftool is only
+    started for layouts it does not recognise.
     """
+    try:
+        copy_exif(src, dst)
+        return
+    except (ExifCopyError, OSError) as exc:
+        logger.debug("In-process EXIF copy not possible for %s: %s", src.name, exc)
     try:
         subprocess.run(
             ["exiftool", "-TagsFromFile", str(src),

@@ -47,11 +47,12 @@ The full specification is in `docs/SPEC.md`. Read it before making non-trivial c
 ## Pitfalls to avoid
 
 1. **Do not use EXIF `ExposureTime` (it's in seconds).** Use XMP `drone-dji:ExposureTime` (microseconds). They differ by 1e6×.
-2. **Do not assume vignetting polynomial sign convention.** Verify by visual inspection. The DJI guide is authoritative but real metadata can have surprising sign conventions (see docs/SPEC.md §10 open question 1).
-3. **Do not modify input files.** Inputs are read-only. All outputs go to a separate directory.
-4. **Do not skip pre/post panel captures in `panel-only` or `hybrid` modes.** They are required. Fail loudly with a clear error message if they're missing.
-5. **Do not claim the M3M produces absolute reflectance from DLS2 alone.** It produces relative values. The community has observed this (1-3% reflectance for vegetation when using DLS-only). Panel correction is required for absolute reflectance.
-6. **Do not rename input files.** The spec is explicit about preserving DJI's default filenames and adding a `_REFL` suffix on output.
+2. **Do not start exiftool (or any process) per image.** It cost more time than the calibration maths. Use the metadata `batch.load_flight` already read.
+3. **Do not assume vignetting polynomial sign convention.** Verify by visual inspection. The DJI guide is authoritative but real metadata can have surprising sign conventions (see docs/SPEC.md §10 open question 1).
+4. **Do not modify input files.** Inputs are read-only. All outputs go to a separate directory.
+5. **Do not skip pre/post panel captures in `panel-only` or `hybrid` modes.** They are required. Fail loudly with a clear error message if they're missing.
+6. **Do not claim the M3M produces absolute reflectance from DLS2 alone.** It produces relative values. The community has observed this (1-3% reflectance for vegetation when using DLS-only). Panel correction is required for absolute reflectance.
+7. **Do not rename input files.** The spec is explicit about preserving DJI's default filenames and adding a `_REFL` suffix on output.
 
 ## When to ask vs. when to act
 

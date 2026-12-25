@@ -1,6 +1,6 @@
 # m3m_radcal
 
-**Status**: Active development | Tests: 231/231 passing
+**Status**: Active development | Tests: 249/249 passing
 
 Converts raw DJI Mavic 3M multispectral TIFFs into surface reflectance GeoTIFFs ready for WebODM/OpenDroneMap orthomosaic processing.
 
@@ -59,12 +59,20 @@ The browser opens automatically at `http://127.0.0.1:7860`.
 
 **Workflow inside the GUI:**
 
-1. **Select mode** — Hybrid (default), Panel-only, or DLS2-only
-2. **Enter panel folders** — point to the pre-flight and post-flight panel image directories
-3. **Step 1 — Draw Panel ROIs**: click "Draw Panel ROIs". A window opens for each panel image that doesn't already have a saved ROI. Left-click to place vertices around the white panel surface, Backspace to undo, **Enter** to confirm. The polygon is saved as a `_roi.json` sidecar and reused on future runs.
-4. **Step 2 — Calibrate**: enter the raw image directory and an output directory, then click Calibrate. Progress streams live into the log box.
-5. **Export to UInt16** (Export tab) — required only if uploading to native Windows WebODM
-6. **Generate QA Report** — produces a PDF with reflectance histograms, panel correction quality (rho consistency), before/after distributions, and NDVI-based vegetation/soil spectral profiles
+1. **Choose folders**: flight photos, and the panel photos from before and after
+   the flight. Folders, panel values and options are remembered next time.
+2. **Outline the panel**: draw around the panel in the first photo (click each
+   corner, then the first corner again, then Enter). Each other band starts from
+   that outline, so usually you just press Enter. Outlines are saved as
+   `_roi.json` beside each photo.
+3. **Check flight** lists problems before a long run: swapped or missing panel
+   folders, unreadable files, invalid sun sensor, overexposed or uneven panel
+   outlines, before/after drift, disk space.
+4. **Calibrate** runs everything in one go: reflectance photos in
+   `<flight>_reflectance`, UInt16 copies for Windows WebODM in
+   `<flight>_reflectance_webodm`, and the quality report.
+
+**Convert older results** makes WebODM copies of a folder calibrated earlier.
 
 ### CLI workflow (advanced use)
 
@@ -76,17 +84,19 @@ m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_RE.TIF
 m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_NIR.TIF
 # repeat for panel-post/
 
-# 1. Calibrate raw images to reflectance
+# 1. Calibrate, writing WebODM copies and the QA report in the same run
+#    (add --dry-run to check the flight without writing anything)
 m3m-radcal calibrate raw/ calibrated/ \
   --panel-config panel.yaml \
   --panel-pre  raw_panels/panel-pre/ \
   --panel-post raw_panels/panel-post/ \
-  --workers 1
+  --uint16-dir calibrated_uint16/ \
+  --qa-report calibrated/qa_report.pdf
 
-# 2. (Optional) Convert to UInt16 for native Windows WebODM
-m3m-radcal export-uint16 calibrated/ calibrated_uint16/
+# 2. (Optional) Which vignetting centre suits this camera? Use a full flight.
+m3m-radcal compare-vignette raw/
 
-# 3. Generate QA report
+# 3. QA report for a folder calibrated earlier
 m3m-radcal qa calibrated/ \
   --panel-config panel.yaml \
   --panel-pre  raw_panels/panel-pre/ \
@@ -97,7 +107,8 @@ m3m-radcal qa calibrated/ \
 
 Run `m3m-radcal --help` for all commands and options.
 
-> **Note on `--workers`**: the default worker count uses `ThreadPoolExecutor`. If you encounter issues on Windows, pass `--workers 1` to use the single-threaded path.
+> **Note on `--workers`**: the default is one thread per CPU core, up to 8. Eight
+> threads used about 1.5 GB in testing; lower it if the computer runs short of memory.
 
 ---
 
@@ -143,7 +154,7 @@ Test it: `dist\M3M_RadCal.exe`
 **Optional installer** (adds Start Menu + desktop shortcut):
 1. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) (free)
 2. Run: `"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss`
-3. Output: `installer_output\M3M_RadCal_Setup_v0.1.0.exe`
+3. Output: `installer_output\M3M_RadCal_Setup_v0.2.0.exe`
 
 For full build/test/release details see:
 - `docs/TESTING_STANDALONE.md` — what to verify before distributing

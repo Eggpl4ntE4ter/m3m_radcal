@@ -13,9 +13,12 @@ Run through this checklist before uploading a release build.
 - [ ] GUI title shows "m3m-radcal — Multispectral Calibration"
 - [ ] "Browse" buttons open native folder-picker dialogs
 - [ ] Load a flight folder — image count and band list populate
-- [ ] Step 1 — click "Draw Panel ROIs": a matplotlib window opens for each panel image, left-click to place vertices around the white panel, press **Enter** to confirm; `_roi.json` sidecars appear next to the panel TIFFs
-- [ ] Step 2 — Calibrate: progress streams live into the log box; `_REFL.TIF` files appear in the output directory
-- [ ] Export tab: convert calibrated folder to uint16 — `_REFL.TIF` files appear in the uint16 output directory
+- [ ] Outline panel photos: a window opens for the first photo; click corners, close the shape, press **Enter**; later bands open with the outline in place; `_roi.json` files appear beside the photos
+- [ ] Check flight: swapping the two panel folders is reported as an error
+- [ ] Calibrate: progress counts up **in the same window** (a second app window must not open); `_REFL.TIF` files appear in both output folders
+- [ ] Stop: ends the run within a few seconds
+- [ ] Close and reopen: folders and panel values are remembered
+- [ ] Convert older results: a calibrated folder gets a `_webodm` copy
 - [ ] Generate QA Report: PDF is created in the calibrated output directory with reflectance histograms and panel correction summary
 - [ ] Close the GUI — process exits cleanly (no orphan Python processes)
 
@@ -35,7 +38,7 @@ Test on a second PC or a Windows VM with no Python, no exiftool, no GDAL.
 
 ### Installer (if built)
 
-- [ ] `M3M_RadCal_Setup_v0.1.0.exe` runs without UAC errors
+- [ ] `M3M_RadCal_Setup_v0.2.0.exe` runs without UAC errors
 - [ ] Installs to `C:\Program Files\M3M_RadCal\` by default
 - [ ] Start Menu shortcut appears under "M3M RadCal"
 - [ ] Desktop shortcut appears (if option selected)

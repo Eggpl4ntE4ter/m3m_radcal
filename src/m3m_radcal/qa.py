@@ -40,7 +40,7 @@ from m3m_radcal.panel import PanelCapture, PanelCertificate, _mad_filter, _polyg
 
 log = logging.getLogger(__name__)
 
-_VERSION = "0.1.0"
+_VERSION = "0.2.0"
 _BAND_ORDER: list[str] = ["Green", "Red", "RedEdge", "NIR"]
 
 # Matplotlib colours per band (normalised 0-1 for mpl, 0-255 for fpdf2)

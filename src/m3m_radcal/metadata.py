@@ -63,6 +63,9 @@ _F = {
     "vig_cx":           "XMP:CalibratedOpticalCenterX",
     "vig_cy":           "XMP:CalibratedOpticalCenterY",
     "vig_data":         "XMP:VignettingData",
+    "vig_center_cam":   "XMP:VignettingCenter",
+    # sun sensor health: 0 invalid, 1 valid, 2 valid and compensating
+    "ls_status":        "XMP:LS_status",
     # lens / dewarp
     "focal_length_px":  "XMP:CalibratedFocalLength",
     "dewarp_data":      "XMP:DewarpData",
@@ -123,6 +126,10 @@ class M3MImageMetadata:
     # Image dimensions
     width: int
     height: int
+
+    # Optional diagnostics (absent in some firmware; never needed for the math)
+    camera_vignetting_center: tuple[float, float] | None = None
+    ls_status: int | None = None
 
 
 def _require(d: dict[str, Any], key: str, label: str) -> Any:
@@ -217,7 +224,19 @@ def _parse_raw(d: dict[str, Any], path: Path) -> M3MImageMetadata:
         dewarp_data=str(req("dewarp_data")),
         width=int(req("width")),
         height=int(req("height")),
+        camera_vignetting_center=_parse_center(d.get(_F["vig_center_cam"])),
+        ls_status=int(d[_F["ls_status"]]) if _F["ls_status"] in d else None,
     )
+
+
+def _parse_center(raw: Any) -> tuple[float, float] | None:
+    """Parse the optional Camera:VignettingCenter pair; None if absent/odd."""
+    parts = raw if isinstance(raw, (list, tuple)) else str(raw or "").split(",")
+    try:
+        x, y = (float(p) for p in parts)
+    except (TypeError, ValueError):
+        return None
+    return x, y
 
 
 def read_metadata(path: Path) -> M3MImageMetadata:
@@ -256,3 +275,31 @@ def read_metadata_batch(paths: Sequence[Path]) -> list[M3MImageMetadata]:
         results = et.get_metadata([str(p) for p in path_list], params=["-G1"])
 
     return [_parse_raw(d, p) for d, p in zip(results, path_list, strict=True)]
+
+
+def read_metadata_tolerant(
+    paths: Sequence[Path],
+) -> tuple[list[M3MImageMetadata], list[tuple[Path, str]]]:
+    """Like read_metadata_batch, but one unreadable file does not fail the flight.
+
+    Returns (metadata for good files, [(path, reason) for the rest]).
+    """
+    path_list = list(paths)
+    if not path_list:
+        return [], []
+
+    # -XMP:all and three EXIF tags are all _parse_raw reads.
+    params = ["-G1", "-XMP:all", "-EXIF:BitsPerSample", "-EXIF:ImageWidth",
+              "-EXIF:ImageHeight", "-EXIF:Model"]
+    with exiftool.ExifToolHelper(check_execute=False) as et:
+        raw = et.get_metadata([str(p) for p in path_list], params=params)
+    by_path = {Path(d["SourceFile"]): d for d in raw if "SourceFile" in d}
+
+    good: list[M3MImageMetadata] = []
+    bad: list[tuple[Path, str]] = []
+    for p in path_list:
+        try:
+            good.append(_parse_raw(by_path.get(p, {}), p))
+        except (MetadataError, TypeError, ValueError) as exc:
+            bad.append((p, str(exc)))
+    return good, bad

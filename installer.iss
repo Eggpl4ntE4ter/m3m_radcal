@@ -3,7 +3,7 @@
 ; Build with: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 
 #define AppName "M3M RadCal"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 #define AppPublisher "Theodore Zachoda"
 #define AppURL "https://github.com/Eggpl4ntE4ter/m3m_radcal"
 #define AppExeName "M3M_RadCal.exe"

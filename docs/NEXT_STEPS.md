@@ -14,6 +14,10 @@
 - [ ] Compute NDVI for all timings (Raster Calculator in QGIS or Python/rasterio)
 - [ ] Begin statistical analysis of treatment effects (RCBD model)
 
+- [ ] Run `m3m-radcal compare-vignette` on one full flight and settle SPEC §10 item 6
+  before calibrating the remaining timings, so all six use the same centre.
+- [ ] Rebuild and test the standalone exe on Windows (v0.2.0 was tested on Linux only).
+
 ## Future enhancements (not blocking analysis)
 
 - **Docker WebODM instructions**: add to README so the UInt16 conversion step
