@@ -185,6 +185,7 @@ m3m_radcal/
 │   ├── export.py                       # Float32 → UInt16 compatibility export (§5.11)
 │   ├── qa.py                           # QA PDF report generation (§5.9)
 │   ├── gui.py                          # Gradio desktop GUI (launched by `m3m-radcal gui`)
+│   ├── gui_theme.py                    # GUI colours and styling
 │   └── cli.py                          # Typer-based CLI entry point
 ├── tests/
 │   ├── conftest.py                     # fixtures including paths to sample data
@@ -657,6 +658,8 @@ def export_uint16_batch(
 
 Launched via `m3m-radcal gui` or by double-clicking the standalone `.exe`. Exposes the `calibrate`, `export-uint16`, and `qa` workflows as tabbed Gradio interfaces. All processing is delegated to the same Python functions used by the CLI — the GUI adds no calibration logic of its own.
 
+The calibrate tab is three numbered steps (flight photos, reflectance panel, calibrate). Each holds its own inputs and buttons, and its heading says what is still missing. Colours are InnoTech Alberta's, from the Alberta Innovates Brand Guidelines (January 2020), pp. 26 and 29; see `gui_theme.py`.
+
 ```python
 def launch(open_browser: bool = True) -> None:
     """Build and launch the Gradio app.
@@ -855,7 +858,7 @@ dependencies = [
     "pyyaml>=6.0",
     "matplotlib>=3.8",      # for interactive ROI selection and QA plots
     "fpdf2>=2.7",           # for PDF QA report generation (qa.py)
-    "gradio>=4.20",         # for desktop GUI (gui.py / m3m-radcal gui)
+    "gradio>=6.0",          # for desktop GUI (gui.py / m3m-radcal gui)
     "tqdm>=4.66",           # progress bars for batch
 ]
 

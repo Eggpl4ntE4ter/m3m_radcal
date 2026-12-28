@@ -12,17 +12,18 @@ Run through this checklist before uploading a release build.
 - [ ] No console window appears
 - [ ] Browser tab title shows "M3M RadCal" and the page heading "Mavic 3M calibration"
 - [ ] "Browse" buttons open native folder-picker dialogs
-- [ ] Load a flight folder — image count and band list populate
-- [ ] Outline panel photos: photos with a visible marker are outlined without a window
-- [ ] Outline panel photos with "Draw by hand" ticked: a window opens **in front of the browser** for the first photo; click corners, close the shape, press **Enter**; later bands open with the outline in place; `_roi.json` files appear beside the photos
+- [ ] Choose a flight folder: step 1 turns green and shows the number of photos
+- [ ] Choose both panel folders: step 2 says how many photos still need an outline
+- [ ] Outline the panel: photos with a visible marker are outlined without a window
+- [ ] Outline the panel with "Draw by hand" ticked: a window opens **in front of the browser** for the first photo; click corners, close the shape, press **Enter**; later bands open with the outline in place; `_roi.json` files appear beside the photos
 - [ ] Check flight: swapping the two panel folders is reported as an error
 - [ ] Calibrate: progress counts up **in the same window** (a second app window must not open); `_REFL.TIF` files appear in both output folders
 - [ ] Stop: ends the run within a few seconds
 - [ ] Close and reopen: folders and panel values are remembered
 - [ ] Convert older results: a calibrated folder gets a `_webodm` copy
 - [ ] Generate QA Report: PDF is created in the calibrated output directory with reflectance histograms and panel correction summary
-- [ ] Quit M3M RadCal during a calibration: it refuses and the calibration carries on
-- [ ] Quit M3M RadCal when idle: `M3M_RadCal.exe` disappears from Task Manager within a few seconds (closing only the browser tab leaves it running)
+- [ ] Quit during a calibration: it refuses and the calibration carries on
+- [ ] Quit when idle: `M3M_RadCal.exe` disappears from Task Manager within a few seconds (closing only the browser tab leaves it running)
 
 ### Clean Windows machine (no Python installed)
 

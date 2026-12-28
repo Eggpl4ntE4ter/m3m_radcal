@@ -59,23 +59,27 @@ The browser opens automatically at `http://127.0.0.1:7860`.
 
 **Workflow inside the GUI:**
 
-1. **Choose folders**: flight photos, and the panel photos from before and after
-   the flight. Folders, panel values and options are remembered next time.
-2. **Outline the panel**: the panel is found by its printed ArUco marker. If the
-   marker is not found, a window opens to draw it (click each corner, then the
-   first corner again, then Enter); each other band starts from that outline.
-   Outlines are saved as `_roi.json` beside each photo. Tick **Draw by hand** to
-   replace an outline that landed in the wrong place.
-3. **Check flight** lists problems before a long run: swapped or missing panel
-   folders, unreadable files, invalid sun sensor, overexposed or uneven panel
-   outlines, before/after drift, disk space.
-4. **Calibrate** runs everything in one go: reflectance photos in
-   `<flight>_reflectance`, UInt16 copies for Windows WebODM in
-   `<flight>_reflectance_webodm`, and the quality report.
+Each numbered step shows whether it is done and what it still needs.
+
+1. **Flight photos**: choose the flight folder and what to calibrate with.
+   Folders, panel values and options are remembered next time.
+2. **Reflectance panel**: choose the panel photos from before and after the
+   flight, then press **Outline the panel**. The panel is found by its printed
+   ArUco marker. If the marker is not found, a window opens to draw it (click
+   each corner, then the first corner again, then Enter); each other band starts
+   from that outline. Outlines are saved as `_roi.json` beside each photo. Tick
+   **Draw by hand** to replace an outline that landed in the wrong place. The
+   certificate values are here too.
+3. **Calibrate**: **Check flight** lists problems before a long run: swapped or
+   missing panel folders, unreadable files, invalid sun sensor, overexposed or
+   uneven panel outlines, before/after drift, disk space. **Calibrate** runs
+   everything in one go: reflectance photos in `<flight>_reflectance`, UInt16
+   copies for Windows WebODM in `<flight>_reflectance_webodm`, and the quality
+   report. The output folder and vignetting centre are under **More options**.
 
 **Convert older results** makes WebODM copies of a folder calibrated earlier.
 
-**Quit M3M RadCal** closes the app. Closing only the browser tab leaves it running.
+**Quit** closes the app. Closing only the browser tab leaves it running.
 
 ### CLI workflow (advanced use)
 

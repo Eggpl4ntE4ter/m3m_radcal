@@ -509,7 +509,7 @@ def gui(
     except ImportError as exc:
         typer.echo(
             f"Error: could not import Gradio ({exc}).\n"
-            "Install it with:  pip install gradio>=4.20",
+            "Install it with:  pip install 'gradio>=6.0'",
             err=True,
         )
         raise typer.Exit(1) from exc

@@ -46,6 +46,36 @@ def test_old_saved_centre_does_not_override_the_new_default() -> None:
     ] is gui.VignetteCenter.PER_BAND
 
 
+def test_steps_say_what_is_missing(tmp_path: Path) -> None:
+    hybrid, _, sun_only = gui._MODES
+    flight, pre, post = (tmp_path / n for n in ("flight", "pre", "post"))
+    for folder in (flight, pre, post):
+        folder.mkdir()
+        (folder / "a.TIF").touch()
+    folders = str(flight), str(pre), str(post)
+
+    one, two, three = gui._step_heads("", "", "", hybrid)
+    assert "Choose the flight photos folder." in one
+    assert "To do" in two
+    assert "Finish step 1 and step 2 first." in three
+
+    one, two, three = gui._step_heads(*folders, hybrid)
+    assert "1 photos found." not in one
+    assert "1 photo found." in one
+    assert "2 of 2 panel photos still need an outline" in two
+    assert "Finish step 2 first." in three
+
+    for folder in (pre, post):
+        (folder / "a_roi.json").touch()
+    _, two, three = gui._step_heads(*folders, hybrid)
+    assert "Done" in two
+    assert "Ready" in three
+
+    _, two, three = gui._step_heads(str(flight), "", "", sun_only)
+    assert "Skip" in two
+    assert "Ready" in three
+
+
 def test_missing_folder_gives_plain_message() -> None:
     assert (
         list(gui._run_check("", False, *_form("")))[-1]

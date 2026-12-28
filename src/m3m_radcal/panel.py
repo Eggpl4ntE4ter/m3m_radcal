@@ -287,7 +287,7 @@ def _interactive_roi(
 
     if len(vertices_raw) < 3:
         raise CalibrationError(
-            "Interactive ROI cancelled or completed with fewer than 3 vertices."
+            "The window closed before the outline was finished (fewer than 3 corners)."
         )
     return [(round(v[0]), round(v[1])) for v in vertices_raw]
 
