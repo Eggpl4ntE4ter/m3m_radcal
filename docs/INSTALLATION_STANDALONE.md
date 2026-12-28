@@ -84,7 +84,7 @@ every extracted file in real-time. Add an exclusion for `%TEMP%\_MEI*`.
 
 ## Quick start workflow
 
-Once the application is open in your browser:
+The application opens in its own window, or in your browser if Microsoft Edge WebView2 is not installed:
 
 Each numbered step shows whether it is done and what it still needs.
 

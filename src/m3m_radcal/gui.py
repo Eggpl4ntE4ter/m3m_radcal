@@ -12,7 +12,8 @@ import logging
 import threading
 import time
 import warnings
-from collections.abc import Generator
+import webbrowser
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from m3m_radcal.batch import (
     load_flight,
 )
 from m3m_radcal.calibration import CalibrationMode, CalibrationResult
+from m3m_radcal.desktop import show_window
 from m3m_radcal.export import export_one_uint16
 from m3m_radcal.gui_theme import CSS, FORCE_LIGHT, build_theme
 from m3m_radcal.io_geotiff import read_raw_image
@@ -71,7 +73,7 @@ _ICON = {Level.OK: "✅", Level.WARN: "⚠️", Level.FAIL: "❌"}
 
 # Tkinter can only safely open one dialog at a time.
 _tk_lock = threading.Lock()
-# Set by the Stop button.
+# Set by the Stop button, or by closing the window during a step.
 _cancel = threading.Event()
 # Held while outlining, calibrating or converting: one at a time, and no quitting.
 _running = threading.Lock()
@@ -215,6 +217,7 @@ def _run_outlines(
         yield _BUSY
         return
     try:
+        _cancel.clear()
         yield from _outline_photos(pre_dir, post_dir, redo)
     finally:
         _running.release()
@@ -245,6 +248,8 @@ def _outline_photos(
         lines += [f"⚠️ {label}: skipped {p.name} ({why})" for p, why in problems]
         previous: list[tuple[int, int]] | None = None
         for md in photos:
+            if _cancel.is_set():
+                break
             name = f"{label}, {md.band_name}"
             sidecar = _sidecar_path(md.file_path)
             try:
@@ -390,7 +395,25 @@ def _quit_app() -> str:
     # The lock stays held so nothing new starts. The delay lets this reply reach
     # the browser before the server goes away.
     threading.Timer(1.0, _quit.set).start()
-    return "### M3M RadCal has closed\n\nYou can close this browser tab."
+    return "### M3M RadCal has closed\n\nYou can close this page."
+
+
+def _may_close(ask: Callable[[str], bool]) -> bool:
+    """Decide whether the window may close now; ask first if a step is running."""
+    if _running.acquire(blocking=False):
+        return True  # The lock stays held so nothing new starts.
+    if ask(
+        "A step is still running.\n\nPress OK to stop it. The app closes once the "
+        "photos in progress are finished. Press Cancel to keep it running."
+    ):
+        _cancel.set()
+        threading.Thread(target=_quit_when_idle, daemon=True).start()
+    return False
+
+
+def _quit_when_idle() -> None:
+    _running.acquire()
+    _quit.set()
 
 
 def _run_export(input_dir: str) -> Generator[str, None, None]:
@@ -399,6 +422,7 @@ def _run_export(input_dir: str) -> Generator[str, None, None]:
         yield _BUSY
         return
     try:
+        _cancel.clear()
         yield from _convert_folder(input_dir)
     finally:
         _running.release()
@@ -417,6 +441,9 @@ def _convert_folder(input_dir: str) -> Generator[str, None, None]:
     target = source.with_name(source.name + "_webodm")
     failures: list[str] = []
     for i, photo in enumerate(photos, 1):
+        if _cancel.is_set():
+            yield f"### Stopped\n\n{i - 1} of {len(photos)} photos were converted."
+            return
         try:
             export_one_uint16(photo, target / photo.name)
         except Exception as exc:
@@ -737,10 +764,14 @@ def _build_convert_tab() -> None:
 
 
 def launch(*, open_browser: bool = True) -> None:
-    """Serve the app until the Quit button or Ctrl+C."""
+    """Serve the app until it is closed, the Quit button is pressed or Ctrl+C.
+
+    The app opens in its own window on Windows, or in the browser if that is not
+    possible.  open_browser=False opens neither.
+    """
     demo = build_ui()
-    demo.launch(
-        inbrowser=open_browser,
+    _, url, _ = demo.launch(
+        inbrowser=False,
         server_name="127.0.0.1",
         theme=build_theme(),
         css=CSS,
@@ -749,6 +780,11 @@ def launch(*, open_browser: bool = True) -> None:
         prevent_thread_lock=True,
     )
     try:
+        if open_browser:
+            if show_window("M3M RadCal", url, _quit, _may_close):
+                _quit.set()
+            else:
+                webbrowser.open(url)
         # Waiting in short steps keeps Ctrl+C working on Windows.
         while not _quit.wait(0.5):
             pass

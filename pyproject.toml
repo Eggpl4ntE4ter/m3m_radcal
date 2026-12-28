@@ -15,6 +15,7 @@ dependencies = [
     "matplotlib>=3.8",
     "tqdm>=4.66",
     "gradio>=6.0",
+    "pywebview>=6.0; sys_platform == 'win32'",
     "fpdf2>=2.7",
 ]
 
@@ -64,7 +65,7 @@ strict = true
 files = ["src/"]
 
 [[tool.mypy.overrides]]
-module = ["exiftool.*", "rasterio.*", "matplotlib.*", "yaml.*", "tqdm.*", "typer.*", "gradio.*", "fpdf.*", "cv2.*"]
+module = ["exiftool.*", "rasterio.*", "matplotlib.*", "yaml.*", "tqdm.*", "typer.*", "gradio.*", "fpdf.*", "cv2.*", "webview.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -18,7 +18,7 @@ echo.
 
 REM ---- Install build dependencies -------------------------------------------
 echo Installing build dependencies...
-pip install --upgrade pyinstaller pyinstaller-hooks-contrib pillow opencv-contrib-python
+pip install --upgrade pyinstaller pyinstaller-hooks-contrib pillow opencv-contrib-python -e .
 if errorlevel 1 (
     echo ERROR: pip install failed.
     pause & exit /b 1

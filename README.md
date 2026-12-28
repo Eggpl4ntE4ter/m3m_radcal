@@ -55,7 +55,8 @@ Launch the GUI with:
 m3m-radcal gui
 ```
 
-The browser opens automatically at `http://127.0.0.1:7860`.
+On Windows the app opens in its own window. Elsewhere, or if Microsoft Edge
+WebView2 is not installed, it opens in the browser at `http://127.0.0.1:7860`.
 
 **Workflow inside the GUI:**
 
@@ -79,7 +80,8 @@ Each numbered step shows whether it is done and what it still needs.
 
 **Convert older results** makes WebODM copies of a folder calibrated earlier.
 
-**Quit** closes the app. Closing only the browser tab leaves it running.
+**Quit** or closing the window closes the app, asking first if a step is running.
+In the browser, use **Quit**: closing only the tab leaves the app running.
 
 ### CLI workflow (advanced use)
 

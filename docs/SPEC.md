@@ -186,6 +186,7 @@ m3m_radcal/
 │   ├── qa.py                           # QA PDF report generation (§5.9)
 │   ├── gui.py                          # Gradio desktop GUI (launched by `m3m-radcal gui`)
 │   ├── gui_theme.py                    # GUI colours and styling
+│   ├── desktop.py                      # shows the GUI in its own window (Windows)
 │   └── cli.py                          # Typer-based CLI entry point
 ├── tests/
 │   ├── conftest.py                     # fixtures including paths to sample data
@@ -664,9 +665,10 @@ The calibrate tab is three numbered steps (flight photos, reflectance panel, cal
 def launch(open_browser: bool = True) -> None:
     """Build and launch the Gradio app.
 
-    Blocks until the user closes the browser tab / kills the process.
-    open_browser=False suppresses auto-launch (used by the standalone exe
-    which manages its own browser window).
+    On Windows the app opens in its own window (desktop.py: pywebview with Edge
+    WebView2) and closing the window quits. If WebView2 is missing or the window
+    fails to open, it opens in the browser instead, where the Quit button closes it.
+    open_browser=False opens neither.
     """
 ```
 
@@ -859,6 +861,7 @@ dependencies = [
     "matplotlib>=3.8",      # for interactive ROI selection and QA plots
     "fpdf2>=2.7",           # for PDF QA report generation (qa.py)
     "gradio>=6.0",          # for desktop GUI (gui.py / m3m-radcal gui)
+    "pywebview>=6.0; sys_platform == 'win32'",  # shows the GUI in its own window
     "tqdm>=4.66",           # progress bars for batch
 ]
 

@@ -96,6 +96,10 @@ a = Analysis(
         "tkinter",
         "tkinter.filedialog",
         "tkinter.messagebox",
+        # app window; the DLLs come from the hooks for webview and pythonnet
+        "webview.platforms.winforms",
+        "webview.platforms.edgechromium",
+        "clr",
         # opencv-contrib-python (ArUco panel detection)
         "cv2",
         "cv2.aruco",

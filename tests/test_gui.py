@@ -166,3 +166,42 @@ def test_quit_refuses_while_a_step_runs(monkeypatch: pytest.MonkeyPatch) -> None
     assert gui._quit.wait(5)
     # Nothing new may start once the app is closing.
     assert list(gui._run_calibration("", False, False, *_form(""))) == [gui._BUSY]
+
+
+def test_closing_the_window_asks_only_while_a_step_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gui, "_running", threading.Lock())
+    monkeypatch.setattr(gui, "_quit", threading.Event())
+    monkeypatch.setattr(gui, "_cancel", threading.Event())
+    with gui._running:
+        assert not gui._may_close(lambda _text: False)
+        assert not gui._cancel.is_set()
+        assert not gui._may_close(lambda _text: True)
+        assert gui._cancel.is_set()
+        assert not gui._quit.wait(0.3)
+    assert gui._quit.wait(5)
+
+
+def test_idle_window_closes_without_asking(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gui, "_running", threading.Lock())
+    assert gui._may_close(lambda _text: pytest.fail("asked"))
+    # Nothing new may start once the app is closing.
+    assert list(gui._run_export("")) == [gui._BUSY]
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_browser_opens_only_if_the_window_does_not(
+    monkeypatch: pytest.MonkeyPatch, shown: bool
+) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr(gui, "_quit", threading.Event())
+    monkeypatch.setattr(gui, "show_window", lambda *_args: shown)
+
+    def open_page(url: str) -> None:
+        opened.append(url)
+        gui._quit.set()
+
+    monkeypatch.setattr(gui.webbrowser, "open", open_page)
+    gui.launch()
+    assert len(opened) == (0 if shown else 1)

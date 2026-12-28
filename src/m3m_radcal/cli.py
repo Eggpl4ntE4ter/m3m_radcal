@@ -500,7 +500,7 @@ def qa(
 @app.command()
 def gui(
     no_browser: bool = typer.Option(
-        False, "--no-browser", help="Don't open a browser window automatically."
+        False, "--no-browser", help="Don't open the app window or the browser."
     ),
 ) -> None:
     """Launch the Gradio desktop GUI."""
