@@ -38,6 +38,14 @@ def test_ui_builds_with_and_without_saved_settings() -> None:
     gui.build_ui()
 
 
+def test_old_saved_centre_does_not_override_the_new_default() -> None:
+    """Every earlier run saved DJI's centre, whether or not it was chosen."""
+    settings.save_settings({"center": "DJI guide (CalibratedOpticalCenter)"})
+    assert gui._CENTERS[
+        gui._pick(settings.load_settings(), "vignette_center", gui._CENTERS)
+    ] is gui.VignetteCenter.PER_BAND
+
+
 def test_missing_folder_gives_plain_message() -> None:
     assert (
         list(gui._run_check("", False, *_form("")))[-1]
@@ -66,9 +74,12 @@ def test_compare_centers_finds_the_true_centre(
     """A flat scene darkened around the camera centre must pick that centre."""
     import numpy as np
 
-    from m3m_radcal.batch import VignetteCenter, apply_vignette_center
     from m3m_radcal.metadata import read_metadata
-    from m3m_radcal.vignette import compute_vignetting_correction
+    from m3m_radcal.vignette import (
+        VignetteCenter,
+        apply_vignette_center,
+        compute_vignetting_correction,
+    )
 
     md = read_metadata(sample_nir_tiff)
     shading = compute_vignetting_correction(

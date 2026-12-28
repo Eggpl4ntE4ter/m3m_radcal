@@ -57,6 +57,7 @@ SAMPLE_EXIFTOOL_DICT: dict[str, Any] = {
     "XMP:SunSensorRoll": -4.9,
     "XMP:CalibratedOpticalCenterX": 1296.0,
     "XMP:CalibratedOpticalCenterY": 972.0,
+    "XMP:VignettingCenter": [1333.960327, 915.049927],
     "XMP:VignettingData": (
         "-0.000098762, 1.647501e-06, -4.299094e-09, "
         "6.719721e-12, -4.892132e-15, 1.369491e-18"

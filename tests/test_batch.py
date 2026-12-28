@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -14,7 +15,6 @@ from m3m_radcal.batch import (
     Check,
     Flight,
     Level,
-    VignetteCenter,
     calibrate_flight,
     check_flight,
     load_flight,
@@ -22,7 +22,9 @@ from m3m_radcal.batch import (
 from m3m_radcal.calibration import CalibrationMode, calibrate_image
 from m3m_radcal.exceptions import CalibrationError
 from m3m_radcal.export import export_one_uint16
+from m3m_radcal.metadata import read_metadata
 from m3m_radcal.panel import PanelCertificate
+from m3m_radcal.vignette import VignetteCenter, apply_vignette_center
 
 pytestmark = pytest.mark.integration
 
@@ -199,6 +201,40 @@ def test_camera_vignette_centre_applies_to_panels_too(
         *flight.post.metadata.values(),
     ]
     assert {round(m.vignetting_center_x) for m in used} == {1334}
+
+
+@pytest.mark.parametrize(
+    ("band", "expected"),
+    [("Green", 1296), ("Red", 1296), ("RedEdge", 1334), ("NIR", 1334)],
+)
+def test_default_centre_depends_on_band(
+    sample_nir_tiff: Path, band: str, expected: int
+) -> None:
+    md = replace(read_metadata(sample_nir_tiff), band_name=band)
+    assert round(apply_vignette_center(md).vignetting_center_x) == expected
+    # Green and Red must stay exactly as they were with DJI's centre.
+    unchanged = apply_vignette_center(md) == apply_vignette_center(
+        md, VignetteCenter.OPTICAL
+    )
+    assert unchanged is (expected == 1296)
+
+
+def test_default_centre_is_the_same_for_flight_and_panels(
+    flight_dirs: dict[str, Path],
+) -> None:
+    flight = _load(flight_dirs)
+    used = [
+        *flight.images,
+        *flight.pre.metadata.values(),
+        *flight.post.metadata.values(),
+    ]
+    assert {round(m.vignetting_center_x) for m in used} == {1334}
+
+
+def test_missing_camera_centre_fails_loudly(sample_nir_tiff: Path) -> None:
+    md = replace(read_metadata(sample_nir_tiff), camera_vignetting_center=None)
+    with pytest.raises(CalibrationError, match="optical"):
+        apply_vignette_center(md)
 
 
 def test_dls_only_needs_no_certificate(flight_dirs: dict[str, Path]) -> None:
