@@ -17,7 +17,7 @@ from m3m_radcal.exposure import normalize_to_radiance
 from m3m_radcal.io_geotiff import read_raw_image
 from m3m_radcal.irradiance import normalize_by_irradiance
 from m3m_radcal.metadata import M3MImageMetadata, read_metadata
-from m3m_radcal.vignette import apply_vignetting
+from m3m_radcal.vignette import apply_vignette_center, apply_vignetting
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +92,7 @@ def extract_panel_roi(
 
     Outlier rejection: drops pixels outside median +/- 2 x MAD.
     """
-    metadata = metadata or read_metadata(panel_image_path)
+    metadata = metadata or apply_vignette_center(read_metadata(panel_image_path))
     raw = read_raw_image(panel_image_path)
 
     if roi_polygon is None:

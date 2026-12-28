@@ -13,7 +13,7 @@ import threading
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -38,6 +38,7 @@ from m3m_radcal.panel import (
     compute_rho,
     extract_panel_roi,
 )
+from m3m_radcal.vignette import VignetteCenter, apply_vignette_center
 
 logger = logging.getLogger(__name__)
 
@@ -52,13 +53,6 @@ _SATURATED_DN = 65_520
 _DRIFT_WARN_PCT = 5.0
 _DRIFT_BAD_PCT = 10.0
 _PANEL_CV_WARN = 0.10
-
-
-class VignetteCenter(StrEnum):
-    """Which of the two centres stored in every M3M file to use for Eq. 7-8."""
-
-    OPTICAL = "optical"  # drone-dji:CalibratedOpticalCenter — DJI guide wording
-    CAMERA = "camera"  # Camera:VignettingCenter — what ODM uses
 
 
 class Level(StrEnum):
@@ -126,23 +120,8 @@ def output_path(output_dir: Path, raw_path: Path) -> Path:
     return output_dir / (raw_path.stem + "_REFL" + raw_path.suffix)
 
 
-def apply_vignette_center(
-    metadata: M3MImageMetadata, center: VignetteCenter
-) -> M3MImageMetadata:
-    """Return metadata using the chosen vignetting centre."""
-    if center is VignetteCenter.OPTICAL:
-        return metadata
-    if metadata.camera_vignetting_center is None:
-        raise CalibrationError(
-            f"{metadata.file_path.name} has no Camera:VignettingCenter tag; "
-            "use the 'optical' vignetting centre."
-        )
-    x, y = metadata.camera_vignetting_center
-    return replace(metadata, vignetting_center_x=x, vignetting_center_y=y)
-
-
 def load_panels(
-    directory: Path, center: VignetteCenter = VignetteCenter.OPTICAL
+    directory: Path, center: VignetteCenter = VignetteCenter.PER_BAND
 ) -> PanelSet:
     """Load every outlined panel photo in a folder (one per band is used)."""
     good, problems = read_metadata_batch_lenient(find_tiffs(directory))
@@ -165,7 +144,7 @@ def load_flight(
     panel_pre: Path | None = None,
     panel_post: Path | None = None,
     bands: set[str] | None = None,
-    center: VignetteCenter = VignetteCenter.OPTICAL,
+    center: VignetteCenter = VignetteCenter.PER_BAND,
 ) -> Flight:
     """Read a flight folder and its panel folders."""
     images, problems = read_metadata_batch_lenient(find_tiffs(input_dir))
