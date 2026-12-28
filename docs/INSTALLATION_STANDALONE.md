@@ -19,7 +19,7 @@ To remove: delete the `.exe` file. Nothing is written to the registry.
 
 ## Option 2: Installer (recommended for regular use)
 
-1. Download `M3M_RadCal_Setup_v0.1.0.exe` from
+1. Download `M3M_RadCal_Setup_v0.2.0.exe` from
    [GitHub Releases](https://github.com/Eggpl4ntE4ter/m3m_radcal/releases)
 2. Run the installer. It may request administrator privileges to write to
    `C:\Program Files\`.
@@ -90,18 +90,13 @@ Once the application is open in your browser:
 
 2. **Enter your panel folders** — paste the path to the folder containing your pre-flight panel images, and the folder containing your post-flight panel images. Each folder should have four `.TIF` files (one per band: G, R, RE, NIR).
 
-3. **Step 1 — Draw Panel ROIs**: click "Draw Panel ROIs". A drawing window opens for each panel image that does not already have a saved ROI.
-   - Left-click to place vertices around the white panel surface
-   - Press **Backspace** to undo the last point if you misclick
-   - Press **Enter** to confirm and close the window
-   - The next image opens automatically; repeat until all eight are done
-   - ROIs are saved as `_roi.json` files next to the images and reused on future runs — you only need to do this once per panel session
+3. **Outline the panel**: click "Outline panel photos". The panel is found by its printed marker. If a window opens instead, click each corner of the panel's calibrated surface, then the first corner again, then press Enter. Each other band opens with that outline already placed; press Enter if it fits. Saved outlines are reused.
 
-4. **Step 2 — Calibrate**: enter the folder of raw flight TIFFs and an output folder, then click "Calibrate". Progress streams live into the log box. Calibrated `_REFL.TIF` files appear in the output folder when done.
+4. **Check flight**: fix anything marked with a red cross.
 
-5. **Export to UInt16** (Export tab) — only needed if uploading to a native Windows WebODM installation. Docker WebODM can accept the Float32 outputs directly.
+5. **Calibrate**: keep "Make copies for WebODM on Windows" ticked for a native Windows WebODM installation. The upload folder is shown when it finishes.
 
-6. **Generate QA Report** — click "Generate QA Report" after calibration. A PDF is saved in your output folder containing:
+6. **Quality report** — written automatically when "Write a quality report" is ticked. The PDF is saved in your output folder containing:
    - Reflectance histograms per band
    - Panel correction quality (rho consistency between pre- and post-flight)
    - Before/after distributions showing the effect of panel correction

@@ -173,6 +173,10 @@ m3m_radcal/
 │   ├── irradiance.py                   # DLS2 normalization (DJI Eq. 4)
 │   ├── panel.py                        # panel ROI extraction, ρ computation
 │   ├── calibration.py                  # orchestrator: ties steps together per mode
+│   ├── batch.py                        # whole-flight checks and parallel run (CLI + GUI)
+│   ├── exif.py                         # in-process EXIF/GPS copy
+│   ├── vignette_check.py               # compares the two vignetting centres
+│   ├── settings.py                     # remembers GUI inputs
 │   ├── interpolation.py                # time-based ρ interpolation
 │   ├── io_geotiff.py                   # reading raw TIFF, writing calibrated TIFF
 │   ├── export.py                       # Float32 → UInt16 compatibility export (§5.11)
@@ -404,8 +408,9 @@ def extract_panel_roi(
 ) -> PanelCapture:
     """Extract panel ROI and compute mean relative reflectance.
 
-    If roi_polygon is None and interactive=True, opens a matplotlib window
-    for the user to draw a polygon. Otherwise raises CalibrationError.
+    If roi_polygon is None, uses the saved sidecar, then the panel's ArUco
+    marker. If neither works and interactive=True, opens a matplotlib window
+    to draw a polygon. Otherwise raises CalibrationError.
 
     The polygon is then saved to a sidecar JSON alongside the panel image
     so subsequent runs can use it without prompting.
@@ -596,7 +601,7 @@ Usage:
 ```
 
 **Implementation notes:**
-- Use `concurrent.futures.ProcessPoolExecutor` for batch parallelism. Default `--workers` to `os.cpu_count() // 2` (calibration is CPU-bound and competes with I/O).
+- `batch.calibrate_flight` uses a `ThreadPoolExecutor` (NumPy and GDAL release the GIL). Default `--workers` is the CPU count, up to 8.
 - `--dry-run` does everything except writing output files — for sanity-checking before a long batch.
 - `--panel-pre DIR` and `--panel-post DIR` each take a **directory** containing panel TIFFs. The CLI discovers TIFFs in that directory that have a `<stem>_roi.json` sidecar alongside them (written by `extract-panel-roi`). One TIFF per band is expected; if multiple TIFFs exist for the same band, the last one in alphabetical order is used.
 - `extract-panel-roi` processes one image at a time (one band). Run it once per panel TIFF — i.e. four times per panel capture (G, R, RE, NIR), eight times total for a pre+post session.
@@ -811,7 +816,12 @@ These are points where Claude Code should pause and ask Theodore (or verify agai
 
 **Still open:**
 
-None for v1. See §13 for v2 candidates.
+6. **Vignetting centre.** Every M3M file holds two: `drone-dji:CalibratedOpticalCenterX/Y`
+   (the DJI guide's wording; the default here) and `Camera:VignettingCenter` (used by ODM).
+   §3.2 asked to confirm they agree. In the sample NIR file they do not:
+   (1296, 972) versus (1334, 915), which changes corner pixels by -15% to +20%.
+   Run `m3m-radcal compare-vignette` on a full flight to see which leaves the flatter
+   average, then use that one for every flight being compared.
 
 ---
 
@@ -838,6 +848,9 @@ dev = [
     "pytest-cov>=5.0",
     "ruff>=0.5",
     "mypy>=1.10",
+]
+aruco = [
+    "opencv-contrib-python>=4.7",  # automatic panel detection; optional
 ]
 ```
 
@@ -904,6 +917,26 @@ Key decisions made during v1 implementation that diverged from or refined the or
 - **`extract-panel-roi` processes one image at a time.** The original spec implied a single invocation could handle all four bands via `[--bands G,R,RE,NIR]`. The actual command takes one TIFF per call and infers the band from metadata. Users run it four times per panel session.
 
 - **Panel identification is manual in v1.** The spec mentioned automatic detection of pre/post panel captures. v1 requires the user to identify panel images and place them in `panel-pre/` and `panel-post/` directories. Automatic partitioning (altitude-based or time-bracket fallback) is deferred to v2.
+
+
+### v0.2.0
+
+- **No exiftool process per image.** Metadata for the whole flight is read once. EXIF is
+  copied in-process by `exif.py`, falling back to exiftool for unfamiliar TIFF layouts.
+  Pixels are identical to v0.1.0. Make, Model, capture time and the Exif IFD (focal
+  length) are now copied as well as GPS.
+- **CLI and GUI share `batch.py`.** The GUI no longer starts
+  `sys.executable -m m3m_radcal.cli`. In the frozen exe, `sys.executable` is the app
+  itself, so that call opened a second GUI instead of calibrating. `_main.py` also
+  accepts a hidden `--_cli` flag to run a CLI command from the exe.
+- **The panel is found by its ArUco marker** (`DICT_6X6_100`), with the drawing window
+  as the fallback. The rectangle's position relative to the marker (`_TARGET_TEMPLATE`)
+  was fitted to one outline from one panel session (2025-08-01): its 8 sidecars hold
+  the same polygon, which overlaps the target's black rim in NIR and RedEdge. A brightness
+  search only suggests a starting outline in the window, because it also finds bright
+  ground in photos with no panel.
+- **`RtkFlag` is optional.** Some pre-flight panel photos lack it and no formula uses it.
+- **Problems are reported before the run** by `batch.check_flight`; FAIL items stop it.
 
 ---
 

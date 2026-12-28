@@ -11,6 +11,16 @@ def _setup_frozen_paths() -> None:
     if getattr(sys, "frozen", False):
         meipass = Path(getattr(sys, "_MEIPASS", ""))
         os.environ["PATH"] = str(meipass) + os.pathsep + os.environ.get("PATH", "")
+
+        # The bundled exiftool.exe ships as a portable Perl build with its
+        # modules in exiftool_files/lib. Its own self-location logic fails
+        # when it's spawned (via subprocess) from inside a PyInstaller
+        # _MEIPASS extraction directory, leaving @INC empty and causing
+        # "Can't locate strict.pm in @INC". Setting PERL5LIB explicitly
+        # fixes this.
+        if sys.platform == "win32":
+            os.environ["PERL5LIB"] = str(meipass / "exiftool_files" / "lib")
+
         # console=False sets sys.stdout/stderr to None; uvicorn calls
         # sys.stdout.isatty() during logging setup and crashes without this.
         import io
@@ -45,13 +55,22 @@ if __name__ == "__main__":
             from m3m_radcal._roi_worker import run as _roi_run
 
             _roi_run(Path(sys.argv[2]), Path(sys.argv[3]))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _fatal(str(exc))
+        sys.exit(0)
+
+    # Hidden flag: spawned by gui._run_calibration to run a CLI subcommand
+    # (e.g. "calibrate") as a subprocess. The frozen exe has no `-m` flag, so
+    # this re-invokes the Typer app directly with the remaining argv.
+    if len(sys.argv) >= 2 and sys.argv[1] == "--_cli":
+        from m3m_radcal.cli import app
+
+        app(sys.argv[2:])
         sys.exit(0)
 
     try:
         from m3m_radcal.gui import launch
 
         launch()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _fatal(str(exc))

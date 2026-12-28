@@ -14,7 +14,7 @@ from m3m_radcal.exposure import normalize_to_radiance
 from m3m_radcal.interpolation import interpolate_rho
 from m3m_radcal.io_geotiff import NODATA, read_raw_image, write_calibrated_image
 from m3m_radcal.irradiance import is_attitude_suspect, normalize_by_irradiance
-from m3m_radcal.metadata import read_metadata
+from m3m_radcal.metadata import M3MImageMetadata, read_metadata
 from m3m_radcal.panel import (
     PanelCapture,
     PanelCertificate,
@@ -56,6 +56,10 @@ def calibrate_image(
     panel_certificate: PanelCertificate | None = None,
     panel_pre: PanelCapture | None = None,
     panel_post: PanelCapture | None = None,
+    *,
+    metadata: M3MImageMetadata | None = None,
+    rho_endpoints: tuple[float, float] | None = None,
+    uint16_path: Path | None = None,
 ) -> CalibrationResult:
     """Apply full calibration to one M3M image and write output GeoTIFF.
 
@@ -65,10 +69,14 @@ def calibrate_image(
       dls-only    Steps 1-5, rho=1.0. Output is relative reflectance, NOT absolute.
       hybrid      Steps 1-5, rho interpolated from pre/post panel captures.
                   Requires panel_certificate, panel_pre, panel_post.
+
+    Batch callers can pass metadata (already read) and rho_endpoints
+    (from rho_endpoints(), computed once per band) to avoid repeating that work
+    for every image, and uint16_path to also write a WebODM copy.
     """
     _validate_args(mode, panel_certificate, panel_pre, panel_post)
 
-    metadata = read_metadata(raw_image_path)
+    metadata = metadata or read_metadata(raw_image_path)
     raw = read_raw_image(raw_image_path)
     suspect = is_attitude_suspect(metadata)
 
@@ -93,7 +101,8 @@ def calibrate_image(
         assert panel_certificate is not None
         _check_band(metadata.band_name, panel_pre, panel_post)
         rho = _rho_panel_only(
-            panel_pre, panel_post, panel_certificate, metadata.utc_at_exposure
+            panel_pre, panel_post, panel_certificate, metadata.utc_at_exposure,
+            rho_endpoints,
         )
 
     elif mode is CalibrationMode.DLS_ONLY:
@@ -113,7 +122,8 @@ def calibrate_image(
         assert panel_certificate is not None
         _check_band(metadata.band_name, panel_pre, panel_post)
         rho = _rho_hybrid(
-            panel_pre, panel_post, panel_certificate, metadata.utc_at_exposure
+            panel_pre, panel_post, panel_certificate, metadata.utc_at_exposure,
+            rho_endpoints,
         )
 
     reflectance = image * np.float32(rho)
@@ -122,8 +132,11 @@ def calibrate_image(
         "Mode": mode.value,
         "Rho": f"{rho:.6f}",
         "AttitudeSuspect": str(suspect).lower(),
+        "VignettingCenterUsed": (
+            f"{metadata.vignetting_center_x:.3f},{metadata.vignetting_center_y:.3f}"
+        ),
     }
-    write_calibrated_image(output_path, reflectance, metadata, cal_info)
+    write_calibrated_image(output_path, reflectance, metadata, cal_info, uint16_path)
 
     valid = reflectance[reflectance != NODATA]
     mean_r = float(np.mean(valid)) if valid.size > 0 else 0.0
@@ -192,21 +205,48 @@ def _check_band(
         )
 
 
+def rho_endpoints(
+    mode: CalibrationMode,
+    panel_pre: PanelCapture,
+    panel_post: PanelCapture,
+    panel_certificate: PanelCertificate,
+    metadata: dict[Path, M3MImageMetadata] | None = None,
+) -> tuple[float, float]:
+    """Return (rho_pre, rho_post) for one band.
+
+    Panel-only mode re-derives the panel means without DLS2 so that panel and
+    flight images skip it consistently.  metadata, keyed by panel image path,
+    saves re-reading the panel files' tags.
+    """
+    if mode is not CalibrationMode.PANEL_ONLY:
+        return (
+            compute_rho(panel_pre, panel_certificate),
+            compute_rho(panel_post, panel_certificate),
+        )
+    band = panel_pre.band
+    if band not in panel_certificate.reflectance:
+        raise CalibrationError(f"Band {band!r} not in panel certificate")
+    r_panel = panel_certificate.reflectance[band]
+    known = metadata or {}
+    return (
+        r_panel / _exposure_only_mean(panel_pre, known.get(panel_pre.image_path)),
+        r_panel / _exposure_only_mean(panel_post, known.get(panel_post.image_path)),
+    )
+
+
 def _rho_hybrid(
     panel_pre: PanelCapture,
     panel_post: PanelCapture,
     panel_certificate: PanelCertificate,
     t_image: datetime,
+    endpoints: tuple[float, float] | None = None,
 ) -> float:
     """Interpolate rho between pre/post panel captures (hybrid mode)."""
-    rho_pre = compute_rho(panel_pre, panel_certificate)
-    rho_post = compute_rho(panel_post, panel_certificate)
+    pre, post = endpoints or rho_endpoints(
+        CalibrationMode.HYBRID, panel_pre, panel_post, panel_certificate
+    )
     return interpolate_rho(
-        rho_pre,
-        panel_pre.capture_time,
-        rho_post,
-        panel_post.capture_time,
-        t_image,
+        pre, panel_pre.capture_time, post, panel_post.capture_time, t_image
     )
 
 
@@ -215,39 +255,25 @@ def _rho_panel_only(
     panel_post: PanelCapture,
     panel_certificate: PanelCertificate,
     t_image: datetime,
+    endpoints: tuple[float, float] | None = None,
 ) -> float:
-    """Compute rho for panel-only mode.
-
-    Re-derives exposure-only mean (Steps 1-4, no DLS2) from each panel image,
-    so both panel and flight images skip DLS2 consistently.
-    """
-    band = panel_pre.band
-    if band not in panel_certificate.reflectance:
-        raise CalibrationError(
-            f"Band {band!r} not in panel certificate"
-        )
-    r_panel = panel_certificate.reflectance[band]
-
-    mean_pre = _exposure_only_mean(panel_pre)
-    mean_post = _exposure_only_mean(panel_post)
-
-    rho_pre = r_panel / mean_pre
-    rho_post = r_panel / mean_post
+    """Interpolate rho for panel-only mode (Steps 1-4, no DLS2)."""
+    pre, post = endpoints or rho_endpoints(
+        CalibrationMode.PANEL_ONLY, panel_pre, panel_post, panel_certificate
+    )
     return interpolate_rho(
-        rho_pre,
-        panel_pre.capture_time,
-        rho_post,
-        panel_post.capture_time,
-        t_image,
+        pre, panel_pre.capture_time, post, panel_post.capture_time, t_image
     )
 
 
-def _exposure_only_mean(panel_capture: PanelCapture) -> float:
+def _exposure_only_mean(
+    panel_capture: PanelCapture, metadata: M3MImageMetadata | None = None
+) -> float:
     """Re-derive panel mean using Steps 1-4 only (no DLS2 irradiance).
 
     Used by panel-only mode to keep panel and flight processing consistent.
     """
-    md = read_metadata(panel_capture.image_path)
+    md = metadata or read_metadata(panel_capture.image_path)
     raw = read_raw_image(panel_capture.image_path)
     radiance = normalize_to_radiance(raw, md)
     devigged = apply_vignetting(radiance, md)

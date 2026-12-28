@@ -182,6 +182,7 @@ class TestIrradianceIntegration:
         divided by irradiance-normalisation gives relative values ~1000× smaller).
         """
         import rasterio
+
         from m3m_radcal.exposure import normalize_to_radiance
         from m3m_radcal.metadata import read_metadata
 
@@ -196,4 +197,6 @@ class TestIrradianceIntegration:
         assert rel_refl.min() >= 0.0
         # Mean relative reflectance before panel correction
         mean_val = float(rel_refl.mean())
-        assert 0.0001 < mean_val < 0.1, f"Unexpected mean relative reflectance: {mean_val:.6f}"
+        assert 0.0001 < mean_val < 0.1, (
+            f"Unexpected mean relative reflectance: {mean_val:.6f}"
+        )

@@ -132,6 +132,7 @@ class TestAbsoluteValues:
 class TestNormalizeToRadianceIntegration:
     def test_real_tiff_output_in_range(self, sample_nir_tiff: Path) -> None:
         import rasterio
+
         from m3m_radcal.metadata import read_metadata
 
         md = read_metadata(sample_nir_tiff)
@@ -148,6 +149,7 @@ class TestNormalizeToRadianceIntegration:
 
     def test_real_tiff_no_negatives(self, sample_nir_tiff: Path) -> None:
         import rasterio
+
         from m3m_radcal.metadata import read_metadata
 
         md = read_metadata(sample_nir_tiff)

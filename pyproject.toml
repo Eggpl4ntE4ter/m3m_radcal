@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "m3m-radcal"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=1.26",
@@ -24,6 +24,9 @@ dev = [
     "pytest-cov>=5.0",
     "ruff>=0.5",
     "mypy>=1.10",
+]
+aruco = [
+    "opencv-contrib-python>=4.7",
 ]
 
 [project.scripts]
@@ -48,11 +51,12 @@ select = [
     "RUF",            # ruff-specific
 ]
 ignore = [
-    "ANN101",  # missing self annotation
-    "ANN102",  # missing cls annotation
     "ANN401",  # Any is fine in some places
     "B008",    # Typer requires function calls in argument defaults
 ]
+# Math notation used deliberately in docstrings/comments to mirror the DJI
+# guide equations (×, ρ, σ) and typographic en dashes.
+allowed-confusables = ["×", "–", "ρ", "σ"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -60,7 +64,7 @@ strict = true
 files = ["src/"]
 
 [[tool.mypy.overrides]]
-module = ["exiftool.*", "rasterio.*", "matplotlib.*", "yaml.*", "tqdm.*", "typer.*", "gradio.*", "fpdf.*"]
+module = ["exiftool.*", "rasterio.*", "matplotlib.*", "yaml.*", "tqdm.*", "typer.*", "gradio.*", "fpdf.*", "cv2.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

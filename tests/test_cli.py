@@ -8,9 +8,9 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
+from m3m_radcal.batch import Flight, Outcome
 from m3m_radcal.calibration import CalibrationMode, CalibrationResult
 from m3m_radcal.cli import (
-    _discover_tiffs,
     _output_path,
     _parse_bands,
     app,
@@ -33,6 +33,14 @@ def _make_metadata(path: Path) -> M3MImageMetadata:
     d["EXIF:ImageWidth"] = _SHAPE[1]
     d["EXIF:ImageHeight"] = _SHAPE[0]
     return _parse_raw(d, path)
+
+
+def _make_flight(*paths: Path) -> Flight:
+    return Flight(
+        images=[_make_metadata(p) for p in paths],
+        problems=[],
+        mode=CalibrationMode.DLS_ONLY,
+    )
 
 
 def _make_result(path: Path, out: Path) -> CalibrationResult:
@@ -108,52 +116,6 @@ class TestOutputPath:
         raw = tmp_path / "src" / "image.TIF"
         out = _output_path(tmp_path / "dest", raw)
         assert out.parent == tmp_path / "dest"
-
-
-# ---------------------------------------------------------------------------
-# _discover_tiffs
-# ---------------------------------------------------------------------------
-
-
-class TestDiscoverTiffs:
-    def test_filters_by_allowed_bands(self, tmp_path: Path) -> None:
-        nir_path = tmp_path / "img_NIR.TIF"
-        green_path = tmp_path / "img_G.TIF"
-        nir_path.touch()
-        green_path.touch()
-        nir_md = _make_metadata(nir_path)
-        green_d = copy.deepcopy(SAMPLE_EXIFTOOL_DICT)
-        green_d["XMP:BandName"] = "Green"
-        green_d["EXIF:ImageWidth"] = _SHAPE[1]
-        green_d["EXIF:ImageHeight"] = _SHAPE[0]
-        green_md = _parse_raw(green_d, green_path)
-
-        with patch(
-            "m3m_radcal.cli.read_metadata_batch",
-            return_value=[nir_md, green_md],
-        ):
-            result = _discover_tiffs(tmp_path, {"NIR"})
-
-        assert len(result) == 1
-        assert result[0][1] == "NIR"
-
-    def test_skips_refl_files(self, tmp_path: Path) -> None:
-        (tmp_path / "img_REFL.TIF").touch()
-        with patch("m3m_radcal.cli.read_metadata_batch", return_value=[]):
-            result = _discover_tiffs(tmp_path, {"NIR"})
-        assert result == []
-
-    def test_empty_directory(self, tmp_path: Path) -> None:
-        result = _discover_tiffs(tmp_path, {"NIR"})
-        assert result == []
-
-    def test_returns_path_and_band(self, tmp_path: Path) -> None:
-        p = tmp_path / "img.TIF"
-        p.touch()
-        md = _make_metadata(p)
-        with patch("m3m_radcal.cli.read_metadata_batch", return_value=[md]):
-            result = _discover_tiffs(tmp_path, {"NIR"})
-        assert result == [(p, "NIR")]
 
 
 # ---------------------------------------------------------------------------
@@ -239,8 +201,11 @@ class TestCalibrateValidation:
         out_dir = tmp_path / "out"
         p = in_dir / "img.TIF"
         result_obj = _make_result(p, out_dir / "img_REFL.TIF")
-        with patch("m3m_radcal.cli._discover_tiffs", return_value=[(p, "NIR")]):
-            with patch("m3m_radcal.cli._calibrate_one", return_value=result_obj):
+        with patch("m3m_radcal.cli.load_flight", return_value=_make_flight(p)):
+            with patch(
+                "m3m_radcal.cli.calibrate_flight",
+                return_value=[Outcome(p, result_obj)],
+            ):
                 result = runner.invoke(
                     app,
                     [
@@ -257,7 +222,7 @@ class TestCalibrateValidation:
     def test_no_matching_tiffs_exits_nonzero(self, tmp_path: Path) -> None:
         in_dir = tmp_path / "in"
         in_dir.mkdir()
-        with patch("m3m_radcal.cli._discover_tiffs", return_value=[]):
+        with patch("m3m_radcal.cli.load_flight", return_value=_make_flight()):
             result = runner.invoke(
                 app,
                 [
@@ -282,8 +247,8 @@ class TestCalibrateDryRun:
         in_dir.mkdir()
         p = in_dir / "DJI_0001_NIR.TIF"
         with patch(
-            "m3m_radcal.cli._discover_tiffs",
-            return_value=[(p, "NIR")],
+            "m3m_radcal.cli.load_flight",
+            return_value=_make_flight(p),
         ):
             result = runner.invoke(
                 app,
@@ -304,7 +269,7 @@ class TestCalibrateDryRun:
         in_dir.mkdir()
         out_dir = tmp_path / "out"
         p = in_dir / "img.TIF"
-        with patch("m3m_radcal.cli._discover_tiffs", return_value=[(p, "NIR")]):
+        with patch("m3m_radcal.cli.load_flight", return_value=_make_flight(p)):
             runner.invoke(
                 app,
                 [

@@ -35,12 +35,12 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from m3m_radcal.calibration import CalibrationMode, CalibrationResult
-from m3m_radcal.metadata import read_metadata_batch
+from m3m_radcal.metadata import read_metadata_batch_lenient
 from m3m_radcal.panel import PanelCapture, PanelCertificate, _mad_filter, _polygon_mask
 
 log = logging.getLogger(__name__)
 
-_VERSION = "0.1.0"
+_VERSION = "0.2.0"
 _BAND_ORDER: list[str] = ["Green", "Red", "RedEdge", "NIR"]
 
 # Matplotlib colours per band (normalised 0-1 for mpl, 0-255 for fpdf2)
@@ -130,15 +130,22 @@ def _compute_band_histograms(
     if not tiffs:
         tiffs = sorted(calibrated_dir.glob("*_REFL.tif"))
 
-    # One batched exiftool call to group files by band (avoids per-file subprocess overhead)
+    # One batched exiftool call to group files by band (avoids per-file
+    # subprocess overhead)
     band_tiffs: dict[str, list[Path]] = {b: [] for b in _BAND_ORDER}
     try:
-        all_md = read_metadata_batch(tiffs)
-        for md in all_md:
-            if md.band_name in band_tiffs:
-                band_tiffs[md.band_name].append(md.file_path)
+        all_md, failures = read_metadata_batch_lenient(tiffs)
     except Exception:
+        log.exception(
+            "Could not read metadata from calibrated TIFFs in %s — "
+            "histograms will be empty", calibrated_dir,
+        )
         return {}
+    for path, reason in failures:
+        log.warning("Skipping %s: %s", path.name, reason)
+    for md in all_md:
+        if md.band_name in band_tiffs:
+            band_tiffs[md.band_name].append(md.file_path)
 
     histograms: dict[str, BandHistogram] = {}
     hist_range = (-0.05, 1.05)
@@ -198,14 +205,16 @@ def _compute_veg_soil_stats(
     reflectance for all four bands.  Subsamples every other pixel to keep
     memory use bounded.
     """
-    _SUFFIX = {"Green": "MS_G", "Red": "MS_R", "RedEdge": "MS_RE", "NIR": "MS_NIR"}
+    suffix_by_band = {
+        "Green": "MS_G", "Red": "MS_R", "RedEdge": "MS_RE", "NIR": "MS_NIR",
+    }
 
     nir_tiffs = sorted(calibrated_dir.glob("*_MS_NIR_REFL.TIF"))[::sample_every]
     if not nir_tiffs:
         return None
 
-    veg_acc:  dict[str, list[np.ndarray]] = {b: [] for b in _SUFFIX}
-    soil_acc: dict[str, list[np.ndarray]] = {b: [] for b in _SUFFIX}
+    veg_acc:  dict[str, list[np.ndarray]] = {b: [] for b in suffix_by_band}
+    soil_acc: dict[str, list[np.ndarray]] = {b: [] for b in suffix_by_band}
     n_pairs = 0
 
     for nir_p in nir_tiffs:
@@ -229,7 +238,7 @@ def _compute_veg_soil_stats(
         soil_mask = valid & (ndvi <= ndvi_threshold)
         n_pairs += 1
 
-        for band, suffix in _SUFFIX.items():
+        for band, suffix in suffix_by_band.items():
             bp = nir_p.with_name(stem + f"_{suffix}_REFL.TIF")
             if not bp.exists():
                 continue
@@ -250,7 +259,9 @@ def _compute_veg_soil_stats(
     if n_pairs == 0:
         return None
 
-    def _agg(acc: dict[str, list[np.ndarray]]) -> tuple[dict[str, float], dict[str, float]]:
+    def _agg(
+        acc: dict[str, list[np.ndarray]],
+    ) -> tuple[dict[str, float], dict[str, float]]:
         means, stds = {}, {}
         for b, chunks in acc.items():
             if chunks:
@@ -310,7 +321,9 @@ def _build_stats(
         flight_date = "unknown"
 
     log.info("Sampling calibrated TIFFs for histograms (every %d)…", sample_every)
-    band_histograms = _compute_band_histograms(calibrated_dir, sample_every=sample_every)
+    band_histograms = _compute_band_histograms(
+        calibrated_dir, sample_every=sample_every
+    )
 
     log.info("Computing vegetation/soil separation (NDVI threshold)…")
     veg_soil = _compute_veg_soil_stats(calibrated_dir, sample_every=sample_every)
@@ -686,9 +699,11 @@ def _page2_histograms(pdf: _PDF, stats: QAStats) -> None:
         ax.text(0.02, 0.97, outlier_note, transform=ax.transAxes,
                 fontsize=7, va="top", color="darkred")
 
+    first_bh = next(iter(stats.band_histograms.values()), None)
+    n_sampled = first_bh.n_images_sampled if first_bh is not None else 0
     fig.suptitle(
-        f"Based on every {stats.band_histograms.get(_BAND_ORDER[0], BandHistogram('', np.array([]), np.array([]), 0, 0, 0.0, 0.0, 0.0, 0.0)).n_images_sampled}"
-        " sampled images per band  (red shading = out of physical range)",
+        f"Based on {n_sampled} sampled images per band"
+        "  (red shading = out of physical range)",
         fontsize=8, y=0.01,
     )
     fig.tight_layout(rect=(0, 0.03, 1, 1))
@@ -766,7 +781,7 @@ def _page3_panel(pdf: _PDF, stats: QAStats) -> None:
     alns  = ["L",    "R",   "R",        "R",         "R",       "R",        "C"]
     pdf.set_fill_color(190, 200, 225)
     pdf.set_font("Helvetica", style="B", size=8)
-    for w, h_txt, align in zip(col_w, hdrs, alns):
+    for w, h_txt, align in zip(col_w, hdrs, alns, strict=True):
         pdf.cell(w, 7, h_txt, border=1, fill=True,
                  new_x=XPos.RIGHT, new_y=YPos.TOP, align=align)
     pdf.ln()
@@ -833,10 +848,15 @@ def _page3_panel(pdf: _PDF, stats: QAStats) -> None:
     width  = 0.3
     colors = [_BAND_MPL[e.band] for e in entries]
 
-    rho_pre_vals  = [e.rho_pre  if e.rho_pre  is not None else float("nan") for e in entries]
-    rho_post_vals = [e.rho_post if e.rho_post is not None else float("nan") for e in entries]
+    rho_pre_vals = [
+        e.rho_pre if e.rho_pre is not None else float("nan") for e in entries
+    ]
+    rho_post_vals = [
+        e.rho_post if e.rho_post is not None else float("nan") for e in entries
+    ]
 
-    for i, (xp, rp, ro, col) in enumerate(zip(x, rho_pre_vals, rho_post_vals, colors)):
+    pre_post_cols = zip(x, rho_pre_vals, rho_post_vals, colors, strict=True)
+    for i, (xp, rp, ro, col) in enumerate(pre_post_cols):
         ax.bar(xp - width / 2, rp, width,
                label="Pre-flight"  if i == 0 else "", color=col, alpha=0.9, zorder=2)
         ax.bar(xp + width / 2, ro, width,
@@ -970,7 +990,7 @@ def _page3_panel(pdf: _PDF, stats: QAStats) -> None:
         alns2  = ["L",    "R",        "R",       "R",         "R"]
         pdf.set_fill_color(190, 210, 190)
         pdf.set_font("Helvetica", style="B", size=8)
-        for w, h_txt, align in zip(col_w2, hdrs2, alns2):
+        for w, h_txt, align in zip(col_w2, hdrs2, alns2, strict=True):
             pdf.cell(w, 7, h_txt, border=1, fill=True,
                      new_x=XPos.RIGHT, new_y=YPos.TOP, align=align)
         pdf.ln()

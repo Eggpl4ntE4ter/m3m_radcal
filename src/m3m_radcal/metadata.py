@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 import exiftool
 
@@ -48,7 +49,8 @@ _F = {
     "flight_roll":      "XMP:FlightRollDegree",
     "flight_pitch":     "XMP:FlightPitchDegree",
     "flight_yaw":       "XMP:FlightYawDegree",
-    # radiometric — CRITICAL: XMP:ExposureTime is microseconds, EXIF:ExposureTime is seconds
+    # radiometric — CRITICAL: XMP:ExposureTime is microseconds,
+    # EXIF:ExposureTime is seconds
     "bits_per_sample":  "EXIF:BitsPerSample",
     "black_level":      "XMP:BlackLevel",
     "sensor_gain":      "XMP:SensorGain",
@@ -63,6 +65,9 @@ _F = {
     "vig_cx":           "XMP:CalibratedOpticalCenterX",
     "vig_cy":           "XMP:CalibratedOpticalCenterY",
     "vig_data":         "XMP:VignettingData",
+    "vig_center_cam":   "XMP:VignettingCenter",
+    # sun sensor health: 0 invalid, 1 valid, 2 valid and compensating
+    "ls_status":        "XMP:LS_status",
     # lens / dewarp
     "focal_length_px":  "XMP:CalibratedFocalLength",
     "dewarp_data":      "XMP:DewarpData",
@@ -90,7 +95,7 @@ class M3MImageMetadata:
     gps_lon: float
     gps_altitude_m: float
     relative_altitude_m: float
-    rtk_flag: int
+    rtk_flag: int | None  # absent on some pre-flight panel captures; not used in math
 
     # Attitude (NED, ZYX)
     gimbal_roll: float
@@ -124,6 +129,10 @@ class M3MImageMetadata:
     width: int
     height: int
 
+    # Optional diagnostics (absent in some firmware; never needed for the math)
+    camera_vignetting_center: tuple[float, float] | None = None
+    ls_status: int | None = None
+
 
 def _require(d: dict[str, Any], key: str, label: str) -> Any:
     val = d.get(key)
@@ -148,7 +157,7 @@ def _parse_utc_at_exposure(raw: str) -> datetime:
     except ValueError as exc:
         raise MetadataError(f"Cannot parse UTCAtExposure {raw!r}: {exc}") from exc
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 
@@ -167,6 +176,16 @@ def _parse_vignetting_data(raw: str | list[Any]) -> tuple[float, ...]:
         return tuple(float(p) for p in parts)
     except ValueError as exc:
         raise MetadataError(f"Non-numeric vignetting coefficient: {exc}") from exc
+
+
+def _optional_int(
+    d: dict[str, Any], key: str, label: str, path: Path
+) -> int | None:
+    val = d.get(key)
+    if val is None:
+        logger.warning("%s: optional field missing: %s (%r)", path.name, label, key)
+        return None
+    return int(val)
 
 
 def _parse_raw(d: dict[str, Any], path: Path) -> M3MImageMetadata:
@@ -194,7 +213,7 @@ def _parse_raw(d: dict[str, Any], path: Path) -> M3MImageMetadata:
         gps_lon=float(req("gps_lon")),
         gps_altitude_m=float(req("abs_alt")),
         relative_altitude_m=float(req("rel_alt")),
-        rtk_flag=int(req("rtk_flag")),
+        rtk_flag=_optional_int(d, _F["rtk_flag"], "rtk_flag", path),
         gimbal_roll=float(req("gimbal_roll")),
         gimbal_pitch=float(req("gimbal_pitch")),
         gimbal_yaw=float(req("gimbal_yaw")),
@@ -217,7 +236,19 @@ def _parse_raw(d: dict[str, Any], path: Path) -> M3MImageMetadata:
         dewarp_data=str(req("dewarp_data")),
         width=int(req("width")),
         height=int(req("height")),
+        camera_vignetting_center=_parse_center(d.get(_F["vig_center_cam"])),
+        ls_status=int(d[_F["ls_status"]]) if _F["ls_status"] in d else None,
     )
+
+
+def _parse_center(raw: Any) -> tuple[float, float] | None:
+    """Parse the optional Camera:VignettingCenter pair; None if absent/odd."""
+    parts = raw if isinstance(raw, (list, tuple)) else str(raw or "").split(",")
+    try:
+        x, y = (float(p) for p in parts)
+    except (TypeError, ValueError):
+        return None
+    return x, y
 
 
 def read_metadata(path: Path) -> M3MImageMetadata:
@@ -256,3 +287,35 @@ def read_metadata_batch(paths: Sequence[Path]) -> list[M3MImageMetadata]:
         results = et.get_metadata([str(p) for p in path_list], params=["-G1"])
 
     return [_parse_raw(d, p) for d, p in zip(results, path_list, strict=True)]
+
+
+def read_metadata_batch_lenient(
+    paths: Sequence[Path],
+) -> tuple[list[M3MImageMetadata], list[tuple[Path, str]]]:
+    """Like read_metadata_batch, but one unreadable file does not fail the flight.
+
+    Returns (metadata for good files, [(path, reason) for the rest]).
+    """
+    path_list = list(paths)
+    if not path_list:
+        return [], []
+
+    # -XMP:all and these EXIF tags are all _parse_raw reads.
+    params = ["-G1", "-XMP:all", "-EXIF:BitsPerSample", "-EXIF:ImageWidth",
+              "-EXIF:ImageHeight", "-EXIF:Model"]
+    good: list[M3MImageMetadata] = []
+    bad = [(p, "file not found") for p in path_list if not p.exists()]
+    existing = [p for p in path_list if p.exists()]
+    if not existing:
+        return good, bad
+
+    with exiftool.ExifToolHelper(check_execute=False) as et:
+        raw = et.get_metadata([str(p) for p in existing], params=params)
+    by_path = {Path(d["SourceFile"]): d for d in raw if "SourceFile" in d}
+
+    for p in existing:
+        try:
+            good.append(_parse_raw(by_path.get(p, {}), p))
+        except (MetadataError, TypeError, ValueError) as exc:
+            bad.append((p, str(exc)))
+    return good, bad
