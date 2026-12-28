@@ -22,7 +22,7 @@
 
 - **Docker WebODM instructions**: add to README so the UInt16 conversion step
   can be skipped entirely.
-- **Automated panel ROI extraction**: replace manual `extract-panel-roi` clicks
+- **Automated panel ROI extraction** (done in v0.2.0; check `_TARGET_TEMPLATE` on more panel sessions): replace manual `extract-panel-roi` clicks
   with fiducial marker detection (OpenCV). Would eliminate the most tedious
   manual step in the workflow.
 - **Batch processing script**: run all 6 timings in sequence with a single

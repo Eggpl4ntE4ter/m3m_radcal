@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 from dataclasses import dataclass
@@ -80,34 +81,37 @@ def extract_panel_roi(
     Resolution order for the ROI polygon:
     1. Use roi_polygon if provided.
     2. Load from a sidecar JSON (same directory, ``<stem>_roi.json``).
-    3. If interactive=True, open a matplotlib window to draw the polygon
-       and save the result to the sidecar for future runs.
-    4. Raise CalibrationError if none of the above succeeds.
+    3. Detect the panel's ArUco marker (needs opencv-contrib-python).
+    4. If interactive=True, open a matplotlib window to draw the polygon.
+    5. Raise CalibrationError if none of the above succeeds.
+
+    A polygon from 3 or 4 is saved to the sidecar for future runs.
 
     metadata, if already read, saves an exiftool call.  initial_polygon is shown
     as a starting outline in the interactive window (e.g. the previous band's).
 
     Outlier rejection: drops pixels outside median +/- 2 x MAD.
     """
+    metadata = metadata or read_metadata(panel_image_path)
+    raw = read_raw_image(panel_image_path)
+
     if roi_polygon is None:
         sidecar = _sidecar_path(panel_image_path)
         if sidecar.exists():
             roi_polygon = _load_sidecar(sidecar)
             logger.info("Loaded ROI sidecar: %s", sidecar)
-        elif interactive:
-            roi_polygon = _interactive_roi(panel_image_path, initial_polygon)
-            metadata = metadata or read_metadata(panel_image_path)
+        else:
+            roi_polygon = detect_panel_outline(raw)
+            if roi_polygon is None and interactive:
+                roi_polygon = draw_panel_outline(panel_image_path, initial_polygon)
+            if roi_polygon is None:
+                raise CalibrationError(
+                    f"No saved outline at {sidecar} and no panel marker was found. "
+                    "Run m3m-radcal extract-panel-roi to draw it. Automatic "
+                    "detection needs opencv-contrib-python."
+                )
             _save_sidecar(sidecar, roi_polygon, metadata.utc_at_exposure)
             logger.info("Saved ROI sidecar: %s", sidecar)
-        else:
-            raise CalibrationError(
-                f"No ROI polygon provided and no sidecar found at {sidecar}. "
-                "Pass roi_polygon=, run with interactive=True, or run "
-                "m3m-radcal extract-panel-roi first."
-            )
-
-    metadata = metadata or read_metadata(panel_image_path)
-    raw = read_raw_image(panel_image_path)
 
     # Pipeline Steps 1-5: black level → exposure → vignetting → DLS2
     radiance = normalize_to_radiance(raw, metadata)
@@ -206,7 +210,8 @@ def _mad_filter(values: np.ndarray, k: float = 2.0) -> np.ndarray:
     mad = float(np.median(np.abs(values - median)))
     if mad == 0.0:
         return np.ones(values.shape, dtype=bool)
-    return np.abs(values - median) <= k * mad
+    keep: np.ndarray = np.abs(values - median) <= k * mad
+    return keep
 
 
 def _load_sidecar(sidecar_path: Path) -> list[tuple[int, int]]:
@@ -285,3 +290,160 @@ def _interactive_roi(
             "Interactive ROI cancelled or completed with fewer than 3 vertices."
         )
     return [(round(v[0]), round(v[1])) for v in vertices_raw]
+
+
+# ---------------------------------------------------------------------------
+# Auto ROI detection (ArUco marker; brightness only suggests a starting outline)
+# ---------------------------------------------------------------------------
+
+# Sentera panel uses a 6×6 ArUco grid marker (cv2.aruco.DICT_6X6_100);
+# confirmed by detect_panel_marker.py.
+
+
+def _to_uint8(raw: np.ndarray) -> np.ndarray:
+    """Contrast-stretch a raw uint16 array to uint8 via 1st/99th percentile."""
+    arr = raw.astype(np.float32)
+    p1 = float(np.percentile(arr, 1))
+    p99 = float(np.percentile(arr, 99))
+    if p99 <= p1:
+        p1, p99 = float(arr.min()), float(arr.max())
+    if p99 <= p1:
+        return np.zeros(arr.shape, dtype=np.uint8)
+    result: np.ndarray = np.clip(
+        (arr - p1) / (p99 - p1) * 255.0, 0.0, 255.0
+    ).astype(np.uint8)
+    return result
+
+
+def detect_panel_outline(raw: np.ndarray) -> list[tuple[int, int]] | None:
+    """Find the calibration target by the panel's ArUco marker, or return None.
+
+    Returns None if OpenCV is not installed or no marker is visible.
+    """
+    if importlib.util.find_spec("cv2") is None:
+        return None
+    return _aruco_roi(_to_uint8(raw))
+
+
+def draw_panel_outline(
+    image_path: Path, initial_polygon: list[tuple[int, int]] | None = None
+) -> list[tuple[int, int]]:
+    """Open the drawing window, starting from initial_polygon if given.
+
+    Otherwise it starts from the brightest solid region. That is only a guess: it
+    also finds bright ground in photos with no panel, so it is never used unseen.
+    """
+    if initial_polygon is None and importlib.util.find_spec("cv2") is not None:
+        initial_polygon = _threshold_roi(_to_uint8(read_raw_image(image_path)))
+    return _interactive_roi(image_path, initial_polygon)
+
+
+# Calibration target rectangle, expressed in marker-relative coordinates:
+# corner = marker_top_left + a * u + b * v, where u is the marker's top edge
+# vector (top-left -> top-right) and v is its left edge vector (top-left ->
+# bottom-left). The Sentera panel prints a gray reflectance target directly
+# below the marker; these fractions were derived from the manually-drawn ROI
+# sidecars in m3m_validation/2025-08-01_Pulses (all 4 bands, pre + post panel
+# captures) and include a margin to stay clear of the target's edges.
+_TARGET_TEMPLATE: tuple[tuple[float, float], ...] = (
+    (0.35, 1.60),
+    (0.90, 1.60),
+    (0.90, 2.05),
+    (0.35, 2.05),
+)
+
+
+def _aruco_roi(gray_u8: np.ndarray) -> list[tuple[int, int]] | None:
+    """Locate the calibration target using the panel's ArUco marker as an anchor.
+
+    The target is a fixed gray rectangle printed directly below the marker on
+    the panel card, so its position is computed in marker-relative coordinates
+    (see _TARGET_TEMPLATE) rather than searched for independently. Returns
+    None if no marker is detected.
+    """
+    import cv2
+
+    aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_6X6_100)
+    params = cv2.aruco.DetectorParameters()
+    params.minMarkerPerimeterRate = 0.02
+    params.maxMarkerPerimeterRate = 0.5
+    detector = cv2.aruco.ArucoDetector(aruco_dict, params)
+    corners, ids, _ = detector.detectMarkers(gray_u8)
+
+    # OpenCV 4 returns ids=None when nothing is found; OpenCV 5 an empty array.
+    if ids is None or len(ids) == 0:
+        logger.debug("ArUco: no marker detected in DICT_6X6_100")
+        return None
+
+    # corners[0] shape: (1, 4, 2) — outer corners of the first detected marker,
+    # ordered top-left, top-right, bottom-right, bottom-left.
+    marker_pts = corners[0].reshape(4, 2).astype(np.float64)
+    logger.debug("ArUco: detected marker id=%d", int(ids.flatten()[0]))
+
+    top_left, top_right, _bottom_right, bottom_left = marker_pts
+    u = top_right - top_left
+    v = bottom_left - top_left
+
+    h, w = gray_u8.shape
+    polygon = [
+        (
+            int(np.clip(round(top_left[0] + a * u[0] + b * v[0]), 0, w - 1)),
+            int(np.clip(round(top_left[1] + a * u[1] + b * v[1]), 0, h - 1)),
+        )
+        for a, b in _TARGET_TEMPLATE
+    ]
+    logger.info("ArUco ROI (marker-relative): %s", polygon)
+    return polygon
+
+
+def _threshold_roi(gray_u8: np.ndarray) -> list[tuple[int, int]] | None:
+    """Guess the calibration surface via Otsu threshold + contour filter.
+
+    Suggests a starting outline when ArUco detection fails (e.g. different panel,
+    marker occluded).
+    Selects the largest bright region with high solidity (≥ 0.75).
+    Returns an inset axis-aligned rectangle as four (x, y) corners, or None.
+    """
+    import cv2
+
+    h, w = gray_u8.shape
+
+    _, bright = cv2.threshold(gray_u8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
+    cleaned = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, kernel)
+    cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_OPEN, kernel)
+
+    contours, _ = cv2.findContours(cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+
+    min_area = h * w * 0.005  # at least 0.5 % of image
+    candidates = []
+    for cnt in contours:
+        area = cv2.contourArea(cnt)
+        if area < min_area:
+            continue
+        hull = cv2.convexHull(cnt)
+        hull_area = cv2.contourArea(hull)
+        solidity = area / hull_area if hull_area > 0 else 0.0
+        if solidity >= 0.75:
+            candidates.append((area, cnt))
+
+    if not candidates:
+        logger.debug("Threshold ROI: no candidates passed area/solidity filter")
+        return None
+
+    best = max(candidates, key=lambda t: t[0])[1]
+    x, y, bw, bh = cv2.boundingRect(best)
+    inset_x = max(5, int(bw * 0.08))
+    inset_y = max(5, int(bh * 0.08))
+    logger.info(
+        "Threshold ROI: bbox=(%d,%d,%d,%d) inset=(%d,%d)",
+        x, y, bw, bh, inset_x, inset_y,
+    )
+    return [
+        (x + inset_x,      y + inset_y),
+        (x + bw - inset_x, y + inset_y),
+        (x + bw - inset_x, y + bh - inset_y),
+        (x + inset_x,      y + bh - inset_y),
+    ]

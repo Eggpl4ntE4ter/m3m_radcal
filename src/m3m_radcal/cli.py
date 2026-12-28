@@ -25,8 +25,10 @@ from m3m_radcal.metadata import read_metadata
 from m3m_radcal.panel import (
     PanelCapture,
     PanelCertificate,
+    _load_sidecar,
     _save_sidecar,
     _sidecar_path,
+    draw_panel_outline,
     extract_panel_roi,
 )
 
@@ -170,7 +172,9 @@ def calibrate(
     if dry_run:
         for md in flight.images:
             out = _output_path(output_dir, md.file_path)
-            typer.echo(f"  [dry-run] {md.file_path.name}  ({md.band_name})  ->  {out.name}")
+            typer.echo(
+                f"  [dry-run] {md.file_path.name}  ({md.band_name})  ->  {out.name}"
+            )
         typer.echo("Dry-run complete — no files written.")
         return
 
@@ -256,16 +260,25 @@ def extract_panel_roi_cmd(
         None, "--save-roi",
         help="Save ROI JSON to this path (default: <stem>_roi.json next to the image).",
     ),
+    draw: bool = typer.Option(
+        False, "--draw",
+        help="Draw by hand, replacing any saved outline, without automatic detection.",
+    ),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
-    """Interactively draw a panel ROI and save it as a JSON sidecar."""
+    """Find the panel by its marker, or draw it, and save the ROI as a JSON sidecar."""
     _configure_logging(verbose)
 
     if not panel_image.exists():
         typer.echo(f"Error: {panel_image} does not exist.", err=True)
         raise typer.Exit(1)
 
-    capture = extract_panel_roi(panel_image, interactive=True)
+    if draw:
+        saved = _sidecar_path(panel_image)
+        start = _load_sidecar(saved) if saved.exists() else None
+        capture = extract_panel_roi(panel_image, draw_panel_outline(panel_image, start))
+    else:
+        capture = extract_panel_roi(panel_image, interactive=True)
 
     sidecar = save_roi if save_roi is not None else _sidecar_path(panel_image)
     _save_sidecar(sidecar, capture.roi_polygon, capture.capture_time)
@@ -520,6 +533,7 @@ def inspect(
         typer.echo(f"Error reading metadata: {exc}", err=True)
         raise typer.Exit(1) from exc
 
+    rtk_s = str(md.rtk_flag) if md.rtk_flag is not None else "n/a"
     typer.echo("\n".join([
         f"File:              {md.file_path.name}",
         f"Capture UUID:      {md.capture_uuid}",
@@ -527,7 +541,7 @@ def inspect(
         f"Wavelength:        {md.central_wavelength_nm} nm  FWHM {md.bandwidth_fwhm_nm} nm",  # noqa: E501
         f"Capture time:      {md.utc_at_exposure.isoformat()}",
         f"GPS:               {md.gps_lat:+.7f} lat  {md.gps_lon:+.7f} lon"
-        f"  {md.gps_altitude_m:.1f} m ASL  RTK flag {md.rtk_flag}",
+        f"  {md.gps_altitude_m:.1f} m ASL  RTK flag {rtk_s}",
         f"Gimbal:            roll {md.gimbal_roll:+.1f}  pitch {md.gimbal_pitch:+.1f}"
         f"  yaw {md.gimbal_yaw:+.1f}",
         f"Flight attitude:   roll {md.flight_roll:+.1f}  pitch {md.flight_pitch:+.1f}"

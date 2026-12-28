@@ -408,8 +408,9 @@ def extract_panel_roi(
 ) -> PanelCapture:
     """Extract panel ROI and compute mean relative reflectance.
 
-    If roi_polygon is None and interactive=True, opens a matplotlib window
-    for the user to draw a polygon. Otherwise raises CalibrationError.
+    If roi_polygon is None, uses the saved sidecar, then the panel's ArUco
+    marker. If neither works and interactive=True, opens a matplotlib window
+    to draw a polygon. Otherwise raises CalibrationError.
 
     The polygon is then saved to a sidecar JSON alongside the panel image
     so subsequent runs can use it without prompting.
@@ -848,6 +849,9 @@ dev = [
     "ruff>=0.5",
     "mypy>=1.10",
 ]
+aruco = [
+    "opencv-contrib-python>=4.7",  # automatic panel detection; optional
+]
 ```
 
 System dependency: `exiftool` (Perl-based, install via `apt`/`brew`/`choco`).
@@ -923,8 +927,14 @@ Key decisions made during v1 implementation that diverged from or refined the or
   length) are now copied as well as GPS.
 - **CLI and GUI share `batch.py`.** The GUI no longer starts
   `sys.executable -m m3m_radcal.cli`. In the frozen exe, `sys.executable` is the app
-  itself and `_main.py` does not handle those arguments, so that call would open a
-  second GUI instead of calibrating.
+  itself, so that call opened a second GUI instead of calibrating. `_main.py` also
+  accepts a hidden `--_cli` flag to run a CLI command from the exe.
+- **The panel is found by its ArUco marker** (`DICT_6X6_100`), with the drawing window
+  as the fallback. The rectangle's position relative to the marker (`_TARGET_TEMPLATE`)
+  was fitted to 8 hand-drawn outlines from one panel session (2025-08-01). A brightness
+  search only suggests a starting outline in the window, because it also finds bright
+  ground in photos with no panel.
+- **`RtkFlag` is optional.** Some pre-flight panel photos lack it and no formula uses it.
 - **Problems are reported before the run** by `batch.check_flight`; FAIL items stop it.
 
 ---

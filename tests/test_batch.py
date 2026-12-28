@@ -27,9 +27,7 @@ from m3m_radcal.panel import PanelCertificate
 pytestmark = pytest.mark.integration
 
 _T0 = datetime(2025, 6, 11, 22, 0, 0)
-_CERT = PanelCertificate(
-    "SN1", datetime.now().date().isoformat(), {"NIR": 0.1049}
-)
+_CERT = PanelCertificate("SN1", datetime.now().date().isoformat(), {"NIR": 0.1049})
 _XMP_SIZE = 8192
 
 
@@ -43,7 +41,10 @@ def _clone(source: Path, path: Path, when: datetime, **attrs: str) -> Path:
         xmp, n = re.subn(rf'(drone-dji:{name}=")[^"]*', rf"\g<1>{value}", xmp)
         assert n == 1
     end = xmp.rindex("<?xpacket end")
-    head, tail = xmp[:end].rstrip().encode() + b"\n", xmp[end:].encode().rstrip(b"\0 \n")
+    head, tail = (
+        xmp[:end].rstrip().encode() + b"\n",
+        xmp[end:].encode().rstrip(b"\0 \n"),
+    )
     packet = head + b" " * (_XMP_SIZE - len(head) - len(tail)) + tail
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(raw[:start] + packet + raw[start + _XMP_SIZE :])
@@ -53,14 +54,20 @@ def _clone(source: Path, path: Path, when: datetime, **attrs: str) -> Path:
 @pytest.fixture
 def flight_dirs(tmp_path: Path, sample_nir_tiff: Path) -> dict[str, Path]:
     # The bare soil strip near x=1950 is the most even area in the sample frame.
-    roi = json.dumps({"roi_polygon": [[1900, 150], [1960, 150], [1960, 210], [1900, 210]]})
+    roi = json.dumps(
+        {"roi_polygon": [[1900, 150], [1960, 150], [1960, 210], [1900, 210]]}
+    )
     for name, minutes in (("pre", 0), ("post", 20)):
         photo = _clone(
             sample_nir_tiff, tmp_path / name / "p.TIF", _T0 + timedelta(minutes=minutes)
         )
         photo.with_name("p_roi.json").write_text(roi)
     for i in range(3):
-        _clone(sample_nir_tiff, tmp_path / "raw" / f"f{i}.TIF", _T0 + timedelta(minutes=5 + i))
+        _clone(
+            sample_nir_tiff,
+            tmp_path / "raw" / f"f{i}.TIF",
+            _T0 + timedelta(minutes=5 + i),
+        )
     return {k: tmp_path / k for k in ("raw", "pre", "post", "out")}
 
 
@@ -84,8 +91,12 @@ def test_batch_matches_single_image_path(
 
     single = flight_dirs["out"] / "single.tif"
     calibrate_image(
-        flight_dirs["raw"] / "f1.TIF", single, mode, _CERT,
-        flight.pre.captures.get("NIR"), flight.post.captures.get("NIR"),
+        flight_dirs["raw"] / "f1.TIF",
+        single,
+        mode,
+        _CERT,
+        flight.pre.captures.get("NIR"),
+        flight.post.captures.get("NIR"),
     )
     exported = flight_dirs["out"] / "exported.tif"
     export_one_uint16(single, exported)
@@ -111,7 +122,9 @@ def test_missing_outline_is_caught(flight_dirs: dict[str, Path]) -> None:
     assert "need an outline" in text
 
 
-def test_one_corrupt_file_does_not_stop_the_flight(flight_dirs: dict[str, Path]) -> None:
+def test_one_corrupt_file_does_not_stop_the_flight(
+    flight_dirs: dict[str, Path],
+) -> None:
     (flight_dirs["raw"] / "broken.TIF").write_bytes(b"not a tiff")
     flight = _load(flight_dirs)
     assert len(flight.images) == 3
@@ -122,8 +135,10 @@ def test_invalid_sun_sensor_blocks_hybrid_but_not_panel_only(
     flight_dirs: dict[str, Path], sample_nir_tiff: Path
 ) -> None:
     _clone(
-        sample_nir_tiff, flight_dirs["raw"] / "f0.TIF",
-        _T0 + timedelta(minutes=5), LS_status="0",
+        sample_nir_tiff,
+        flight_dirs["raw"] / "f0.TIF",
+        _T0 + timedelta(minutes=5),
+        LS_status="0",
     )
     assert "USB dongle" in _fails(check_flight(_load(flight_dirs)))[0]
     assert _fails(check_flight(_load(flight_dirs, CalibrationMode.PANEL_ONLY))) == []
@@ -139,7 +154,9 @@ def test_template_certificate_is_rejected(flight_dirs: dict[str, Path]) -> None:
 
 def test_uneven_outline_warns(flight_dirs: dict[str, Path]) -> None:
     (flight_dirs["pre"] / "p_roi.json").write_text(
-        json.dumps({"roi_polygon": [[900, 700], [1200, 700], [1200, 1000], [900, 1000]]})
+        json.dumps(
+            {"roi_polygon": [[900, 700], [1200, 700], [1200, 1000], [900, 1000]]}
+        )
     )
     assert any("uneven" in c.text for c in check_flight(_load(flight_dirs)))
 
@@ -159,15 +176,28 @@ def test_one_failed_image_does_not_stop_the_rest(flight_dirs: dict[str, Path]) -
 def test_cancel_starts_no_new_images(flight_dirs: dict[str, Path]) -> None:
     cancel = threading.Event()
     cancel.set()
-    assert list(calibrate_flight(_load(flight_dirs), flight_dirs["out"], cancel=cancel)) == []
-
-
-def test_camera_vignette_centre_applies_to_panels_too(flight_dirs: dict[str, Path]) -> None:
-    flight = load_flight(
-        flight_dirs["raw"], CalibrationMode.HYBRID, _CERT,
-        flight_dirs["pre"], flight_dirs["post"], center=VignetteCenter.CAMERA,
+    assert (
+        list(calibrate_flight(_load(flight_dirs), flight_dirs["out"], cancel=cancel))
+        == []
     )
-    used = [*flight.images, *flight.pre.metadata.values(), *flight.post.metadata.values()]
+
+
+def test_camera_vignette_centre_applies_to_panels_too(
+    flight_dirs: dict[str, Path],
+) -> None:
+    flight = load_flight(
+        flight_dirs["raw"],
+        CalibrationMode.HYBRID,
+        _CERT,
+        flight_dirs["pre"],
+        flight_dirs["post"],
+        center=VignetteCenter.CAMERA,
+    )
+    used = [
+        *flight.images,
+        *flight.pre.metadata.values(),
+        *flight.post.metadata.values(),
+    ]
     assert {round(m.vignetting_center_x) for m in used} == {1334}
 
 

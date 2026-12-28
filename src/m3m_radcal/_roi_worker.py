@@ -53,7 +53,7 @@ class OutlineEditor:
         self._set_help(_HELP_EDIT if self._closed else _HELP_NEW)
         fig.canvas.mpl_connect("key_press_event", self._on_key)
 
-    def _on_closed(self, _vertices: Any) -> None:
+    def _on_closed(self, *_vertices: Any) -> None:
         self._closed = True
 
     def _set_help(self, text: str) -> None:
@@ -78,6 +78,15 @@ class OutlineEditor:
         plt.close(self._fig)
 
 
+def _bring_to_front(fig: Any) -> None:
+    """Keep the window from opening hidden behind the browser."""
+    window = fig.canvas.manager.window
+    window.lift()
+    window.attributes("-topmost", True)
+    window.after(500, lambda: window.attributes("-topmost", False))
+    window.focus_force()
+
+
 def _stretch(image: np.ndarray) -> np.ndarray:
     low, high = np.percentile(image, (2, 98))
     if high <= low:
@@ -97,6 +106,7 @@ def run(image_path: Path, result_path: Path) -> None:
 
     fig = plt.figure(figsize=(11, 8.5), layout="constrained")
     editor = OutlineEditor(fig, image, image_path.name, request.get("initial", []))
+    _bring_to_front(fig)
     plt.show()
     result_path.write_text(json.dumps(editor.accepted or []), encoding="utf-8")
 

@@ -31,8 +31,17 @@ from m3m_radcal.batch import (
 )
 from m3m_radcal.calibration import CalibrationMode, CalibrationResult
 from m3m_radcal.export import export_one_uint16
-from m3m_radcal.metadata import read_metadata_tolerant
-from m3m_radcal.panel import PanelCertificate, _sidecar_path, extract_panel_roi
+from m3m_radcal.io_geotiff import read_raw_image
+from m3m_radcal.metadata import read_metadata_batch_lenient
+from m3m_radcal.panel import (
+    PanelCertificate,
+    _load_sidecar,
+    _save_sidecar,
+    _sidecar_path,
+    detect_panel_outline,
+    draw_panel_outline,
+    extract_panel_roi,
+)
 from m3m_radcal.settings import load_settings, save_settings
 
 # Sentera ~11% calibrated reflectance panel, used until the user edits it.
@@ -45,7 +54,9 @@ _BUILTIN_PANEL = PanelCertificate(
 _MODES: dict[str, CalibrationMode] = {
     "Panel + sun sensor (recommended)": CalibrationMode.HYBRID,
     "Panel only (sun sensor unusable)": CalibrationMode.PANEL_ONLY,
-    "Sun sensor only (indices like NDVI, not true reflectance)": CalibrationMode.DLS_ONLY,
+    "Sun sensor only (indices like NDVI, not true reflectance)": (
+        CalibrationMode.DLS_ONLY
+    ),
 }
 _CENTERS: dict[str, VignetteCenter] = {
     "DJI guide (CalibratedOpticalCenter)": VignetteCenter.OPTICAL,
@@ -190,10 +201,11 @@ def _run_check(output_dir: str, webodm: bool, *form: Any) -> Generator[str, None
 def _run_outlines(
     pre_dir: str, post_dir: str, redo: bool
 ) -> Generator[str, None, None]:
-    """Open the outline window for each panel photo that needs one.
+    """Find the panel in each photo, opening the drawing window where that fails.
 
-    Each band starts from the previous band's outline, since the four cameras
-    see the panel in nearly the same place.
+    A drawn band starts from the previous band's outline, since the four cameras
+    see the panel in nearly the same place.  redo skips detection and always
+    draws, so a wrong automatic outline can be corrected.
     """
     lines: list[str] = []
     try:
@@ -206,34 +218,35 @@ def _run_outlines(
         return
 
     for label, folder in folders:
-        photos, problems = read_metadata_tolerant(find_tiffs(folder))
+        photos, problems = read_metadata_batch_lenient(find_tiffs(folder))
         lines += [f"⚠️ {label}: skipped {p.name} ({why})" for p, why in problems]
-        outline: list[tuple[int, int]] | None = None
+        previous: list[tuple[int, int]] | None = None
         for md in photos:
+            name = f"{label}, {md.band_name}"
             sidecar = _sidecar_path(md.file_path)
-            backup = sidecar.read_text(encoding="utf-8") if sidecar.exists() else None
-            if backup is not None and not redo:
-                outline = extract_panel_roi(md.file_path, metadata=md).roi_polygon
-                lines.append(f"✅ {label}, {md.band_name}: outline already saved")
-                continue
-            yield "\n\n".join(
-                [*lines, f"✏️ {label}, {md.band_name}: draw in the window that opened"]
-            )
-            if backup is not None:
-                sidecar.unlink()
             try:
-                capture = extract_panel_roi(
-                    md.file_path, interactive=True, metadata=md, initial_polygon=outline
+                saved = _load_sidecar(sidecar) if sidecar.exists() else None
+                if saved is not None and not redo:
+                    previous = saved
+                    lines.append(f"✅ {name}: outline already saved")
+                    continue
+                outline = (
+                    None if redo else detect_panel_outline(read_raw_image(md.file_path))
                 )
+                how = "found automatically"
+                if outline is None:
+                    yield "\n\n".join(
+                        [*lines, f"✏️ {name}: draw in the window that opened"]
+                    )
+                    outline = draw_panel_outline(md.file_path, saved or previous)
+                    how = "drawn"
+                capture = extract_panel_roi(md.file_path, outline, metadata=md)
+                _save_sidecar(sidecar, outline, capture.capture_time)
             except Exception as exc:
-                if backup is not None:
-                    sidecar.write_text(backup, encoding="utf-8")
-                lines.append(f"❌ {label}, {md.band_name}: {exc}")
+                lines.append(f"❌ {name}: {exc}")
                 continue
-            outline = capture.roi_polygon
-            lines.append(
-                f"✅ {label}, {md.band_name}: {capture.n_pixels_used:,} pixels used"
-            )
+            previous = outline
+            lines.append(f"✅ {name}: {how}, {capture.n_pixels_used:,} pixels used")
     yield "\n\n".join(lines) or "❌ No panel photos found in those folders."
 
 
@@ -358,7 +371,8 @@ def _run_export(
         yield f"Converting {i} of {len(photos)}"
     yield "\n\n".join(
         [
-            f"### Finished\n\n{len(photos) - len(failures)} of {len(photos)} converted.",
+            "### Finished\n\n"
+            f"{len(photos) - len(failures)} of {len(photos)} converted.",
             f"**Upload these to WebODM:** `{target}`",
             *failures[:10],
         ]
@@ -388,6 +402,7 @@ def build_ui() -> gr.Blocks:
     if not (isinstance(values, list) and len(values) == len(BANDS)):
         values = [_BUILTIN_PANEL.reflectance[b] for b in BANDS]
 
+    demo: gr.Blocks
     with gr.Blocks(title="M3M RadCal") as demo:
         gr.Markdown("# Mavic 3M calibration")
         with gr.Tab("Calibrate a flight"):
@@ -444,19 +459,22 @@ def build_ui() -> gr.Blocks:
                     list(_CENTERS),
                     value=_pick(saved, "center", _CENTERS),
                     label="Vignetting centre",
-                    info="M3M files store two centres. Use the same one for every flight "
-                    "you compare.",
+                    info="M3M files store two centres. Use the same one for every "
+                    "flight you compare.",
                 )
 
             with gr.Column(visible=needs_panel) as outline_step:
                 gr.Markdown(
                     "## 2. Outline the panel\n"
-                    "Draw around the panel in the first photo. The other bands start "
-                    "from that outline, so you usually just press Enter."
+                    "The panel is found by its printed marker. If the marker is not "
+                    "found, a window opens to draw around the panel. The other bands "
+                    "start from that outline, so you usually just press Enter."
                 )
                 with gr.Row():
                     outline_btn = gr.Button("Outline panel photos")
-                    redo = gr.Checkbox(label="Redo saved outlines", scale=1)
+                    redo = gr.Checkbox(
+                        label="Draw by hand, replacing saved outlines", scale=1
+                    )
                 outline_status = gr.Markdown()
 
             gr.Markdown("## 3. Calibrate")

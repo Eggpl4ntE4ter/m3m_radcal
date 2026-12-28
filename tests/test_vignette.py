@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
@@ -14,15 +13,15 @@ from m3m_radcal.vignette import (
 )
 from tests.conftest import SAMPLE_EXIFTOOL_DICT, SAMPLE_NIR_TIFF
 
-
 # ---------------------------------------------------------------------------
 # Helpers / shared fixtures
 # ---------------------------------------------------------------------------
 
 def _make_metadata(**overrides: object) -> M3MImageMetadata:
     """Build an M3MImageMetadata from SAMPLE_EXIFTOOL_DICT via read_metadata mock."""
-    from m3m_radcal.metadata import _parse_raw
     import copy
+
+    from m3m_radcal.metadata import _parse_raw
     d = copy.deepcopy(SAMPLE_EXIFTOOL_DICT)
     d.update(overrides)
     return _parse_raw(d, SAMPLE_NIR_TIFF)
@@ -54,11 +53,16 @@ class TestComputeVignettingCorrection:
         cy = round(sample_metadata.vignetting_center_y)
         assert result[cy, cx] == pytest.approx(1.0, abs=1e-6)
 
-    def test_corners_greater_than_one(self, sample_metadata: M3MImageMetadata) -> None:
-        """Corners must be brighter than centre (vignetting correction, not darkening)."""
+    def test_corners_greater_than_one(
+        self, sample_metadata: M3MImageMetadata
+    ) -> None:
+        """Corners must be brighter than centre (correction, not darkening)."""
         result = compute_vignetting_correction(sample_metadata)
         h, w = result.shape
-        corners = [result[0, 0], result[0, w - 1], result[h - 1, 0], result[h - 1, w - 1]]
+        corners = [
+            result[0, 0], result[0, w - 1],
+            result[h - 1, 0], result[h - 1, w - 1],
+        ]
         for v in corners:
             assert v > 1.0, f"Corner correction factor {v:.4f} is not > 1.0"
 
@@ -107,7 +111,10 @@ class TestCorrectionMatrixKnownValues:
     """White-box tests against hand-computed values for the sample TIFF coefficients."""
 
     # Coefficients from the sample NIR TIFF
-    COEFFS = (-9.8762e-05, 1.647501e-06, -4.299094e-09, 6.719721e-12, -4.892132e-15, 1.369491e-18)
+    COEFFS = (
+        -9.8762e-05, 1.647501e-06, -4.299094e-09,
+        6.719721e-12, -4.892132e-15, 1.369491e-18,
+    )
     CX, CY = 1296.0, 972.0
 
     def test_at_r_zero(self) -> None:

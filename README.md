@@ -61,10 +61,11 @@ The browser opens automatically at `http://127.0.0.1:7860`.
 
 1. **Choose folders**: flight photos, and the panel photos from before and after
    the flight. Folders, panel values and options are remembered next time.
-2. **Outline the panel**: draw around the panel in the first photo (click each
-   corner, then the first corner again, then Enter). Each other band starts from
-   that outline, so usually you just press Enter. Outlines are saved as
-   `_roi.json` beside each photo.
+2. **Outline the panel**: the panel is found by its printed ArUco marker. If the
+   marker is not found, a window opens to draw it (click each corner, then the
+   first corner again, then Enter); each other band starts from that outline.
+   Outlines are saved as `_roi.json` beside each photo. Tick **Draw by hand** to
+   replace an outline that landed in the wrong place.
 3. **Check flight** lists problems before a long run: swapped or missing panel
    folders, unreadable files, invalid sun sensor, overexposed or uneven panel
    outlines, before/after drift, disk space.
@@ -77,7 +78,8 @@ The browser opens automatically at `http://127.0.0.1:7860`.
 ### CLI workflow (advanced use)
 
 ```bash
-# 0. Draw panel ROIs once per panel session (interactive)
+# 0. Outline the panel once per panel session. The marker is found automatically;
+#    a drawing window opens if it is not. Add --draw to draw by hand.
 m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_G.TIF
 m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_R.TIF
 m3m-radcal extract-panel-roi raw_panels/panel-pre/DJI_..._MS_RE.TIF

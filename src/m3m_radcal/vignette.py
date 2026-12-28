@@ -61,4 +61,5 @@ def apply_vignetting(image: np.ndarray, metadata: M3MImageMetadata) -> np.ndarra
     Input and output are float32.
     """
     correction = compute_vignetting_correction(metadata)
-    return (image.astype(np.float32) * correction)
+    result: np.ndarray = image.astype(np.float32) * correction
+    return result

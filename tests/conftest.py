@@ -19,10 +19,12 @@ def sample_nir_tiff() -> Path:
     return SAMPLE_NIR_TIFF
 
 
-# A minimal metadata dict matching what exiftool -G1 actually returns for the sample NIR TIFF.
+# A minimal metadata dict matching what exiftool -G1 actually returns for the
+# sample NIR TIFF.
 # Key format: all XMP namespaces collapse to "XMP:" under -G1.
 # UTCAtExposure is reformatted by exiftool to "YYYY:MM:DD HH:MM:SS.ffffff".
-# Some numeric fields come back as strings when they have an explicit sign (e.g. "+53.5...").
+# Some numeric fields come back as strings when they have an explicit sign
+# (e.g. "+53.5...").
 SAMPLE_EXIFTOOL_DICT: dict[str, Any] = {
     "SourceFile": str(SAMPLE_NIR_TIFF),
     "XMP:DroneModel": "M3M",
@@ -47,7 +49,7 @@ SAMPLE_EXIFTOOL_DICT: dict[str, Any] = {
     "XMP:BlackLevel": 3200,
     "XMP:SensorGain": 1.31,
     "XMP:SensorGainAdjustment": 0.809563,
-    "XMP:ExposureTime": 1953,             # microseconds (XMP) — NOT EXIF:ExposureTime (seconds)
+    "XMP:ExposureTime": 1953,             # microseconds (XMP), not EXIF (s)
     "EXIF:ExposureTime": 0.002,           # seconds — must NOT be used
     "XMP:Irradiance": 10481.659,
     "XMP:SunSensorYaw": -177.300003,

@@ -90,7 +90,7 @@ Once the application is open in your browser:
 
 2. **Enter your panel folders** — paste the path to the folder containing your pre-flight panel images, and the folder containing your post-flight panel images. Each folder should have four `.TIF` files (one per band: G, R, RE, NIR).
 
-3. **Outline the panel**: click "Outline panel photos". Click each corner of the panel's calibrated surface, then the first corner again, then press Enter. Each other band opens with that outline already placed; press Enter if it fits. Saved outlines are reused.
+3. **Outline the panel**: click "Outline panel photos". The panel is found by its printed marker. If a window opens instead, click each corner of the panel's calibrated surface, then the first corner again, then press Enter. Each other band opens with that outline already placed; press Enter if it fits. Saved outlines are reused.
 
 4. **Check flight**: fix anything marked with a red cross.
 

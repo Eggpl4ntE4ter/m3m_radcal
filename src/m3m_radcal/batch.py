@@ -29,7 +29,7 @@ from m3m_radcal.calibration import (
 from m3m_radcal.exceptions import CalibrationError
 from m3m_radcal.io_geotiff import read_raw_image
 from m3m_radcal.irradiance import is_attitude_suspect
-from m3m_radcal.metadata import M3MImageMetadata, read_metadata_tolerant
+from m3m_radcal.metadata import M3MImageMetadata, read_metadata_batch_lenient
 from m3m_radcal.panel import (
     PanelCapture,
     PanelCertificate,
@@ -145,7 +145,7 @@ def load_panels(
     directory: Path, center: VignetteCenter = VignetteCenter.OPTICAL
 ) -> PanelSet:
     """Load every outlined panel photo in a folder (one per band is used)."""
-    good, problems = read_metadata_tolerant(find_tiffs(directory))
+    good, problems = read_metadata_batch_lenient(find_tiffs(directory))
     panels = PanelSet(problems=problems)
     for md in good:
         if not _sidecar_path(md.file_path).exists():
@@ -168,7 +168,7 @@ def load_flight(
     center: VignetteCenter = VignetteCenter.OPTICAL,
 ) -> Flight:
     """Read a flight folder and its panel folders."""
-    images, problems = read_metadata_tolerant(find_tiffs(input_dir))
+    images, problems = read_metadata_batch_lenient(find_tiffs(input_dir))
     wanted = bands or set(BANDS)
     flight = Flight(
         images=[
@@ -223,8 +223,8 @@ def _problem_checks(problems: list[tuple[Path, str]]) -> list[Check]:
     return [
         Check(
             Level.WARN,
-            f"{len(problems)} file(s) could not be read and will be skipped: {names}{more} "
-            f"({problems[0][1]})",
+            f"{len(problems)} file(s) could not be read and will be skipped: "
+            f"{names}{more} ({problems[0][1]})",
         )
     ]
 
@@ -256,8 +256,9 @@ def _sun_sensor_checks(flight: Flight) -> list[Check]:
         checks.append(
             Check(
                 Level.FAIL,
-                f"The sun sensor was not valid for {invalid} photo(s). DJI reports this "
-                "when a USB dongle is plugged in. Use Panel-only mode for this flight.",
+                f"The sun sensor was not valid for {invalid} photo(s). DJI reports "
+                "this when a USB dongle is plugged in. Use Panel-only mode for "
+                "this flight.",
             )
         )
     suspect = sum(1 for m in flight.images if is_attitude_suspect(m))
@@ -266,8 +267,8 @@ def _sun_sensor_checks(flight: Flight) -> list[Check]:
         checks.append(
             Check(
                 Level.WARN,
-                f"{suspect} photo(s) ({pct:.0f}%) were taken with the drone tilted enough "
-                "to affect the sun sensor.",
+                f"{suspect} photo(s) ({pct:.0f}%) were taken with the drone tilted "
+                "enough to affect the sun sensor.",
             )
         )
     if not checks:
@@ -357,8 +358,8 @@ def _panel_checks(flight: Flight) -> list[Check]:
         checks.append(
             Check(
                 Level.WARN,
-                f"{outside} flight photo(s) fall outside the time between the two panel "
-                "sessions. They will use the nearest panel value. "
+                f"{outside} flight photo(s) fall outside the time between the two "
+                "panel sessions. They will use the nearest panel value. "
                 "Check that the panel photos belong to this flight.",
             )
         )

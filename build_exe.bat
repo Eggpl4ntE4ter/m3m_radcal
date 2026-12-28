@@ -18,7 +18,7 @@ echo.
 
 REM ---- Install build dependencies -------------------------------------------
 echo Installing build dependencies...
-pip install --upgrade pyinstaller pyinstaller-hooks-contrib pillow
+pip install --upgrade pyinstaller pyinstaller-hooks-contrib pillow opencv-contrib-python
 if errorlevel 1 (
     echo ERROR: pip install failed.
     pause & exit /b 1
@@ -39,6 +39,13 @@ if not exist icon.ico (
 echo.
 
 REM ---- Download exiftool (if not already present) ---------------------------
+if not exist exiftool_files (
+    if exist exiftool.exe (
+        echo ERROR: exiftool.exe is present but exiftool_files\ is missing.
+        echo        Delete exiftool.exe and re-run so both are extracted together.
+        pause & exit /b 1
+    )
+)
 if not exist exiftool.exe (
     echo Downloading exiftool 13.58...
     curl -L --progress-bar "https://exiftool.org/exiftool-13.58_64.zip" -o exiftool_dl.zip
@@ -53,11 +60,11 @@ if not exist exiftool.exe (
     tar -xf exiftool_dl.zip
     del exiftool_dl.zip
 
-    REM exiftool ships as "exiftool(-k).exe" to discourage drag-and-drop use.
-    REM Avoid "if exist" with parentheses in the filename — CMD parser bug.
+    REM exiftool ships as exiftool-k.exe to discourage drag-and-drop use.
+    REM Parentheses in filenames inside if-blocks break CMD parser, so no parens here.
     ren "exiftool(-k).exe" exiftool.exe 2>nul
     if not exist exiftool.exe (
-        echo ERROR: Expected exiftool(-k).exe in archive but did not find it.
+        echo ERROR: exiftool.exe not found after extraction.
         echo        Contents of current directory:
         dir /b *.exe
         pause & exit /b 1

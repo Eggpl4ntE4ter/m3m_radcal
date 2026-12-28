@@ -13,7 +13,8 @@ Run through this checklist before uploading a release build.
 - [ ] GUI title shows "m3m-radcal — Multispectral Calibration"
 - [ ] "Browse" buttons open native folder-picker dialogs
 - [ ] Load a flight folder — image count and band list populate
-- [ ] Outline panel photos: a window opens for the first photo; click corners, close the shape, press **Enter**; later bands open with the outline in place; `_roi.json` files appear beside the photos
+- [ ] Outline panel photos: photos with a visible marker are outlined without a window
+- [ ] Outline panel photos with "Draw by hand" ticked: a window opens **in front of the browser** for the first photo; click corners, close the shape, press **Enter**; later bands open with the outline in place; `_roi.json` files appear beside the photos
 - [ ] Check flight: swapping the two panel folders is reported as an error
 - [ ] Calibrate: progress counts up **in the same window** (a second app window must not open); `_REFL.TIF` files appear in both output folders
 - [ ] Stop: ends the run within a few seconds
