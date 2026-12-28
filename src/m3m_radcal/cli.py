@@ -12,7 +12,6 @@ from m3m_radcal.batch import (
     DEFAULT_WORKERS,
     Flight,
     Level,
-    VignetteCenter,
     calibrate_flight,
     check_flight,
     load_flight,
@@ -31,6 +30,7 @@ from m3m_radcal.panel import (
     draw_panel_outline,
     extract_panel_roi,
 )
+from m3m_radcal.vignette import BAND_CENTERS, VignetteCenter
 
 # Raw M3M frames are never georeferenced; the warning only hides real messages.
 warnings.filterwarnings("ignore", category=NotGeoreferencedWarning)
@@ -91,9 +91,10 @@ def calibrate(
         help="Also write UInt16 copies for native Windows WebODM to this folder.",
     ),
     vignette_center: VignetteCenter = typer.Option(
-        VignetteCenter.OPTICAL, "--vignette-center",
-        help="Vignetting centre: optical (DJI guide) or camera (used by ODM). "
-             "See the compare-vignette command.",
+        VignetteCenter.PER_BAND, "--vignette-center",
+        help="Vignetting centre: per-band (optical for Green and Red, camera for "
+             "RedEdge and NIR), or one for every band: optical (DJI guide) or "
+             "camera (used by ODM). See the compare-vignette command.",
     ),
     dry_run: bool = typer.Option(
         False, "--dry-run",
@@ -435,6 +436,11 @@ def qa(
     sample_every: int = typer.Option(
         5, "--sample-every", help="Sample every N-th TIFF for histograms."
     ),
+    vignette_center: VignetteCenter = typer.Option(
+        VignetteCenter.PER_BAND, "--vignette-center",
+        help="The vignetting centre the folder was calibrated with. Before the "
+             "per-band default this was optical.",
+    ),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
     """Generate a QA PDF report for a calibrated image directory."""
@@ -458,13 +464,13 @@ def qa(
     post_captures: dict[str, PanelCapture] = {}
     if panel_pre is not None:
         try:
-            pre_captures = load_panels(panel_pre).captures
+            pre_captures = load_panels(panel_pre, vignette_center).captures
         except Exception as exc:
             typer.echo(f"Error loading pre-flight panel: {exc}", err=True)
             raise typer.Exit(1) from exc
     if panel_post is not None:
         try:
-            post_captures = load_panels(panel_post).captures
+            post_captures = load_panels(panel_post, vignette_center).captures
         except Exception as exc:
             typer.echo(f"Error loading post-flight panel: {exc}", err=True)
             raise typer.Exit(1) from exc
@@ -533,6 +539,8 @@ def inspect(
         typer.echo(f"Error reading metadata: {exc}", err=True)
         raise typer.Exit(1) from exc
 
+    cam = md.camera_vignetting_center
+    camera = f"({cam[0]:.2f}, {cam[1]:.2f})" if cam else "n/a"
     rtk_s = str(md.rtk_flag) if md.rtk_flag is not None else "n/a"
     typer.echo("\n".join([
         f"File:              {md.file_path.name}",
@@ -554,8 +562,9 @@ def inspect(
         f"  pitch {md.sun_sensor_pitch:+.1f}  yaw {md.sun_sensor_yaw:+.1f}",
         f"Image size:        {md.width} x {md.height} px",
         f"Focal length:      {md.calibrated_focal_length_px:.1f} px",
-        "Vignetting centre: "
-        f"({md.vignetting_center_x:.2f}, {md.vignetting_center_y:.2f})",
+        "Vignetting centre: optical "
+        f"({md.vignetting_center_x:.2f}, {md.vignetting_center_y:.2f})"
+        f"  camera {camera}  default {BAND_CENTERS[md.band_name].value}",
         f"Vignetting coeffs: {md.vignetting_coefficients}",
     ]))
 

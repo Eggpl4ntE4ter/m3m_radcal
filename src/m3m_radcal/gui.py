@@ -23,7 +23,6 @@ from m3m_radcal.batch import (
     Check,
     Flight,
     Level,
-    VignetteCenter,
     calibrate_flight,
     check_flight,
     find_tiffs,
@@ -43,6 +42,7 @@ from m3m_radcal.panel import (
     extract_panel_roi,
 )
 from m3m_radcal.settings import load_settings, save_settings
+from m3m_radcal.vignette import VignetteCenter, apply_vignette_center
 
 # Sentera ~11% calibrated reflectance panel, used until the user edits it.
 _BUILTIN_PANEL = PanelCertificate(
@@ -59,8 +59,11 @@ _MODES: dict[str, CalibrationMode] = {
     ),
 }
 _CENTERS: dict[str, VignetteCenter] = {
-    "DJI guide (CalibratedOpticalCenter)": VignetteCenter.OPTICAL,
-    "Same as ODM (VignettingCenter)": VignetteCenter.CAMERA,
+    "Best for each band (DJI for Green and Red, ODM for RedEdge and NIR)": (
+        VignetteCenter.PER_BAND
+    ),
+    "DJI guide for all bands (CalibratedOpticalCenter)": VignetteCenter.OPTICAL,
+    "Same as ODM for all bands (VignettingCenter)": VignetteCenter.CAMERA,
 }
 _ICON = {Level.OK: "✅", Level.WARN: "⚠️", Level.FAIL: "❌"}
 
@@ -167,7 +170,7 @@ def _load(
             "pre_dir": pre_dir,
             "post_dir": post_dir,
             "mode": mode_label,
-            "center": center_label,
+            "vignette_center": center_label,
             "panel_serial": serial,
             "panel_date": cal_date,
             "panel_values": list(values),
@@ -257,7 +260,9 @@ def _outline_photos(
                     )
                     outline = draw_panel_outline(md.file_path, saved or previous)
                     how = "drawn"
-                capture = extract_panel_roi(md.file_path, outline, metadata=md)
+                capture = extract_panel_roi(
+                    md.file_path, outline, metadata=apply_vignette_center(md)
+                )
                 _save_sidecar(sidecar, outline, capture.capture_time)
             except Exception as exc:
                 lines.append(f"❌ {name}: {exc}")
@@ -499,10 +504,10 @@ def build_ui() -> gr.Blocks:
                 )
                 center = gr.Radio(
                     list(_CENTERS),
-                    value=_pick(saved, "center", _CENTERS),
+                    value=_pick(saved, "vignette_center", _CENTERS),
                     label="Vignetting centre",
-                    info="M3M files store two centres. Use the same one for every "
-                    "flight you compare.",
+                    info="M3M files store two centres. Use the same choice for every "
+                    "flight you compare. Earlier versions used DJI's for all bands.",
                 )
 
             with gr.Column(visible=needs_panel) as outline_step:

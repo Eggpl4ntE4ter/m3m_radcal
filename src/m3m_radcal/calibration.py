@@ -22,7 +22,7 @@ from m3m_radcal.panel import (
     _polygon_mask,
     compute_rho,
 )
-from m3m_radcal.vignette import apply_vignetting
+from m3m_radcal.vignette import apply_vignette_center, apply_vignetting
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ def calibrate_image(
     """
     _validate_args(mode, panel_certificate, panel_pre, panel_post)
 
-    metadata = metadata or read_metadata(raw_image_path)
+    metadata = metadata or apply_vignette_center(read_metadata(raw_image_path))
     raw = read_raw_image(raw_image_path)
     suspect = is_attitude_suspect(metadata)
 
@@ -273,7 +273,9 @@ def _exposure_only_mean(
 
     Used by panel-only mode to keep panel and flight processing consistent.
     """
-    md = metadata or read_metadata(panel_capture.image_path)
+    md = metadata or apply_vignette_center(
+        read_metadata(panel_capture.image_path)
+    )
     raw = read_raw_image(panel_capture.image_path)
     radiance = normalize_to_radiance(raw, md)
     devigged = apply_vignetting(radiance, md)

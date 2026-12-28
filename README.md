@@ -98,6 +98,8 @@ m3m-radcal calibrate raw/ calibrated/ \
   --qa-report calibrated/qa_report.pdf
 
 # 2. (Optional) Which vignetting centre suits this camera? Use a full flight.
+#    calibrate uses DJI's for Green and Red and ODM's for RedEdge and NIR. Add
+#    --vignette-center optical to match folders calibrated before that default.
 m3m-radcal compare-vignette raw/
 
 # 3. QA report for a folder calibrated earlier

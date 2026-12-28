@@ -65,7 +65,10 @@ I_devignetted = I_normalized × V(r)
 ```
 
 Where:
-- `CenterX, CenterY` come from XMP `drone-dji:CalibratedOpticalCenterX/Y` (e.g. 1296.0, 972.0). **Note: in real metadata, these may also appear in XMP-Camera as `VignettingCenter` — confirm both fields agree before using either, and prefer the `drone-dji` namespace for consistency with DJI's guide.**
+- `CenterX, CenterY` depend on the band. Every file stores two centres, and they do not agree (§10 item 6):
+  - **Green, Red:** XMP `drone-dji:CalibratedOpticalCenterX/Y` (e.g. 1296.0, 972.0), the one the DJI guide names.
+  - **RedEdge, NIR:** XMP-Camera `VignettingCenter` (e.g. 1334, 915 in NIR), the one ODM uses. This deviates from the DJI guide because it fits the measured vignetting better.
+  - Panel photos use the same centre as flight photos of their band.
 - `k[0]` through `k[5]` are the six coefficients in XMP `drone-dji:VignettingData`, comma-separated. **Order is `k[0], k[1], k[2], k[3], k[4], k[5]`** per the DJI guide. Equivalent field in XMP-Camera namespace is `VignettingPolynomial`.
 - The polynomial is in `r` (not `r^2`) — this is unusual; double-check by visualizing a corrected image and confirming the corner darkening is removed without overshoot.
 
@@ -814,14 +817,28 @@ These are points where Claude Code should pause and ask Theodore (or verify agai
 4. **Time interpolation of ρ.** *(Resolved.)* v1 uses linear interpolation between pre- and post-flight ρ. The QA report (§5.9) plots the DLS2 irradiance time series so the user can judge whether linear is reasonable.
 5. **Multi-image panel averaging.** *(Resolved for v1.)* The CLI loads one panel TIFF per band per session (the last alphabetically if multiple exist). Multi-image averaging (median across 3–4 captures) is deferred to v2.
 
-**Still open:**
+6. **Vignetting centre.** *(Resolved for one aircraft; changes RedEdge and NIR pixel values.)*
+   Every M3M file holds two: `drone-dji:CalibratedOpticalCenterX/Y` (the DJI guide's
+   wording) and `Camera:VignettingCenter` (used by ODM). The default, `per-band`, uses the
+   one nearer the best-fitting centre of each band, measured on two full flights
+   (2025-07-04 and 2025-08-01, about 194 photos per band on the first):
 
-6. **Vignetting centre.** Every M3M file holds two: `drone-dji:CalibratedOpticalCenterX/Y`
-   (the DJI guide's wording; the default here) and `Camera:VignettingCenter` (used by ODM).
-   §3.2 asked to confirm they agree. In the sample NIR file they do not:
-   (1296, 972) versus (1334, 915), which changes corner pixels by -15% to +20%.
-   Run `m3m-radcal compare-vignette` on a full flight to see which leaves the flatter
-   average, then use that one for every flight being compared.
+   | Band | Best fit, Jul 4 / Aug 1 | Pixels from DJI's | Pixels from ODM's | Default |
+   |---|---|---|---|---|
+   | Green | (1286, 964) / (1286, 965) | 13 / 12 | 49 / 49 | DJI |
+   | Red | (1298, 950) / (1298, 950) | 23 / 22 | 28 / 28 | DJI (near tie) |
+   | RedEdge | (1253, 958) / (1254, 959) | 45 / 44 | 19 / 19 | ODM |
+   | NIR | (1337, 915) / (1339, 915) | 70 / 71 | 3 / 5 | ODM |
+
+   Effect of leaving DJI's centre for RedEdge and NIR: pixels change by -11% to +14%
+   and -15% to +20% at the farthest corners (median about 2%); Green and Red do not
+   change. Over the 194 July 4 captures, the typical pixel moves by 0.009 in NDVI and
+   0.016 in NDRE (95% within 0.028 and 0.040). The average left-to-right difference
+   across a photo falls from 0.041 to 0.013 in NDVI and from 0.079 to 0.016 in NDRE.
+
+   Another aircraft may differ: run `m3m-radcal compare-vignette` on a full flight.
+   `--vignette-center optical` forces DJI's centre for every band and reproduces results
+   made before this change. Never mix the two when comparing flights.
 
 ---
 
@@ -921,6 +938,9 @@ Key decisions made during v1 implementation that diverged from or refined the or
 
 ### v0.2.0
 
+- **The vignetting centre depends on the band** (§3.2, §10 item 6). RedEdge and NIR now
+  use `Camera:VignettingCenter`, so their pixels differ from v0.1.0. Green and Red do
+  not. `--vignette-center optical` restores the v0.1.0 values.
 - **No exiftool process per image.** Metadata for the whole flight is read once. EXIF is
   copied in-process by `exif.py`, falling back to exiftool for unfamiliar TIFF layouts.
   Pixels are identical to v0.1.0. Make, Model, capture time and the Exif IFD (focal

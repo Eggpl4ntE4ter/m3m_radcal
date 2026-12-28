@@ -1,10 +1,49 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from enum import StrEnum
 from functools import lru_cache
 
 import numpy as np
 
+from m3m_radcal.exceptions import CalibrationError
 from m3m_radcal.metadata import M3MImageMetadata
+
+
+class VignetteCenter(StrEnum):
+    """Which of the two centres stored in every M3M file to use for DJI Eq. 7-8."""
+
+    PER_BAND = "per-band"  # the better-fitting one for each band, see BAND_CENTERS
+    OPTICAL = "optical"  # drone-dji:CalibratedOpticalCenter — DJI guide wording
+    CAMERA = "camera"  # Camera:VignettingCenter — what ODM uses
+
+
+# Each band has its own lens. On two full flights of one Mavic 3M (2025-07-04 and
+# 2025-08-01) these were the stored centres nearest the best fit; see SPEC §10.
+# The DJI guide names only the optical centre, so RedEdge and NIR deviate from it.
+BAND_CENTERS: dict[str, VignetteCenter] = {
+    "Green": VignetteCenter.OPTICAL,
+    "Red": VignetteCenter.OPTICAL,
+    "RedEdge": VignetteCenter.CAMERA,
+    "NIR": VignetteCenter.CAMERA,
+}
+
+
+def apply_vignette_center(
+    metadata: M3MImageMetadata, center: VignetteCenter = VignetteCenter.PER_BAND
+) -> M3MImageMetadata:
+    """Return freshly read metadata using the chosen vignetting centre."""
+    if center is VignetteCenter.PER_BAND:
+        center = BAND_CENTERS.get(metadata.band_name, VignetteCenter.OPTICAL)
+    if center is VignetteCenter.OPTICAL:
+        return metadata
+    if metadata.camera_vignetting_center is None:
+        raise CalibrationError(
+            f"{metadata.file_path.name} has no Camera:VignettingCenter tag; "
+            "use the 'optical' vignetting centre for every flight you compare."
+        )
+    x, y = metadata.camera_vignetting_center
+    return replace(metadata, vignetting_center_x=x, vignetting_center_y=y)
 
 
 def compute_vignetting_correction(metadata: M3MImageMetadata) -> np.ndarray:
@@ -38,14 +77,14 @@ def _correction_matrix(
     """
     k = coefficients
 
-    # Pixel coordinate grids — DJI Eq. 7
+    # Distance of each pixel from the vignetting centre — DJI Eq. 8
     xx, yy = np.meshgrid(
         np.arange(width, dtype=np.float64),
         np.arange(height, dtype=np.float64),
     )
     r = np.sqrt((xx - center_x) ** 2 + (yy - center_y) ** 2)
 
-    # Polynomial correction factor — DJI Eq. 8
+    # Polynomial correction factor — DJI Eq. 7
     # V(r) = k[5]·r^6 + k[4]·r^5 + k[3]·r^4 + k[2]·r^3 + k[1]·r^2 + k[0]·r + 1.0
     # Evaluated via Horner's method for numerical stability:
     #   V(r) = 1 + r·(k[0] + r·(k[1] + r·(k[2] + r·(k[3] + r·(k[4] + r·k[5])))))
@@ -55,7 +94,7 @@ def _correction_matrix(
 
 
 def apply_vignetting(image: np.ndarray, metadata: M3MImageMetadata) -> np.ndarray:
-    """Apply vignetting correction to a normalised image.  DJI Eq. 8.
+    """Apply vignetting correction to a normalised image.  DJI Eq. 7.
 
     Equivalent to image * compute_vignetting_correction(metadata).
     Input and output are float32.

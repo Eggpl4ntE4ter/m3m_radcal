@@ -23,8 +23,8 @@ _EXPECTED_MODEL = "M3M"
 # NOTE: VignettingCenter discrepancy observed in sample data:
 #   XMP:CalibratedOpticalCenterX/Y = 1296.0 / 972.0  (exact geometric centre of sensor)
 #   XMP:VignettingCenter           = [1333.96, 915.05] (Pix4D-calibrated optical centre)
-# Per spec, we use CalibratedOpticalCenter (drone-dji namespace).
-# If vignetting results look wrong, try XMP:VignettingCenter instead (see SPEC §10).
+# read_metadata() reports CalibratedOpticalCenter;
+# vignette.apply_vignette_center() picks per band.
 _F = {
     # identity
     "model":            "XMP:DroneModel",

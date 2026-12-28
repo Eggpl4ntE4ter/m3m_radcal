@@ -12,12 +12,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from m3m_radcal.batch import VignetteCenter, apply_vignette_center
 from m3m_radcal.exposure import normalize_to_radiance
 from m3m_radcal.io_geotiff import read_raw_image
 from m3m_radcal.metadata import M3MImageMetadata
-from m3m_radcal.vignette import apply_vignetting
+from m3m_radcal.vignette import (
+    VignetteCenter,
+    apply_vignette_center,
+    apply_vignetting,
+)
 
+# The two stored centres; PER_BAND only chooses between them.
+_STORED = (VignetteCenter.OPTICAL, VignetteCenter.CAMERA)
 _GRID = 12  # rows and columns of averaging blocks
 
 
@@ -46,11 +51,11 @@ def compare_centers(
     for band in dict.fromkeys(m.band_name for m in images):
         group = [m for m in images if m.band_name == band]
         sample = group[:: max(1, len(group) // max_images)][:max_images]
-        total = {c: np.zeros((_GRID, _GRID)) for c in VignetteCenter}
+        total = {c: np.zeros((_GRID, _GRID)) for c in _STORED}
         for md in sample:
             radiance = normalize_to_radiance(read_raw_image(md.file_path), md)
             scale = float(np.median(radiance)) or 1.0
-            for c in VignetteCenter:
+            for c in _STORED:
                 corrected = apply_vignetting(radiance, apply_vignette_center(md, c))
                 total[c] += _block_means(corrected) / scale
         results.append(
