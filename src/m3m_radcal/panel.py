@@ -342,9 +342,10 @@ def draw_panel_outline(
 # corner = marker_top_left + a * u + b * v, where u is the marker's top edge
 # vector (top-left -> top-right) and v is its left edge vector (top-left ->
 # bottom-left). The Sentera panel prints a gray reflectance target directly
-# below the marker; these fractions were derived from the manually-drawn ROI
-# sidecars in m3m_validation/2025-08-01_Pulses (all 4 bands, pre + post panel
-# captures) and include a margin to stay clear of the target's edges.
+# below the marker. These fractions were fitted to one outline: the 8 sidecars in
+# m3m_validation/2025-08-01_Pulses (4 bands, pre + post) all hold the same polygon,
+# which overlaps the target's black rim in NIR and RedEdge. They are not 8
+# independent measurements, so check the ROI on other panel sessions.
 _TARGET_TEMPLATE: tuple[tuple[float, float], ...] = (
     (0.35, 1.60),
     (0.90, 1.60),

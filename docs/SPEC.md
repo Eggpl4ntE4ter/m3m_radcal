@@ -931,7 +931,8 @@ Key decisions made during v1 implementation that diverged from or refined the or
   accepts a hidden `--_cli` flag to run a CLI command from the exe.
 - **The panel is found by its ArUco marker** (`DICT_6X6_100`), with the drawing window
   as the fallback. The rectangle's position relative to the marker (`_TARGET_TEMPLATE`)
-  was fitted to 8 hand-drawn outlines from one panel session (2025-08-01). A brightness
+  was fitted to one outline from one panel session (2025-08-01): its 8 sidecars hold
+  the same polygon, which overlaps the target's black rim in NIR and RedEdge. A brightness
   search only suggests a starting outline in the window, because it also finds bright
   ground in photos with no panel.
 - **`RtkFlag` is optional.** Some pre-flight panel photos lack it and no formula uses it.
