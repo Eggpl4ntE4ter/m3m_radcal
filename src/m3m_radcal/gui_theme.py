@@ -98,6 +98,8 @@ footer {{ display: none !important; }}
 .step .block, .step .html-container, #app-header .html-container {{
     padding: 0 !important;
 }}
+/* The closed arrow sticks out a few pixels, which gave a scrollbar. */
+.step .gr-accordion {{ overflow-x: hidden !important; }}
 .step-head {{ display: flex; align-items: center; gap: 12px; }}
 .step-num {{
     flex: none; width: 34px; height: 34px; border-radius: 50%;

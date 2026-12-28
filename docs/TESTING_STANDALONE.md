@@ -16,6 +16,7 @@ Run through this checklist before uploading a release build.
 - [ ] Choose both panel folders: step 2 says how many photos still need an outline
 - [ ] Outline the panel: photos with a visible marker are outlined without a window
 - [ ] Outline the panel with "Draw by hand" ticked: a window opens **in front of the app window** for the first photo; click corners, close the shape, press **Enter**; later bands open with the outline in place; `_roi.json` files appear beside the photos
+- [ ] In the app window, the drawing window has the keyboard: for a later band, Enter accepts the outline without clicking first
 - [ ] Check flight: swapping the two panel folders is reported as an error
 - [ ] Calibrate: progress counts up **in the same window** (a second app window must not open); `_REFL.TIF` files appear in both output folders
 - [ ] Stop: ends the run within a few seconds

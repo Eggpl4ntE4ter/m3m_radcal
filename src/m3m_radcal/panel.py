@@ -278,6 +278,12 @@ def _interactive_roi(
             cmd = [sys.executable, "-m", "m3m_radcal._roi_worker",
                    str(image_path), str(result_path)]
 
+        if sys.platform == "win32":
+            # Let the drawing window take the keyboard from the app window, so
+            # Enter works without clicking first. -1 is ASFW_ANY.
+            import ctypes
+
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)
         subprocess.run(cmd, check=False)
         answer = json.loads(result_path.read_text(encoding="utf-8"))
         # Still a dict means the window was closed without confirming.
