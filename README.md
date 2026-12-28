@@ -75,6 +75,8 @@ The browser opens automatically at `http://127.0.0.1:7860`.
 
 **Convert older results** makes WebODM copies of a folder calibrated earlier.
 
+**Quit M3M RadCal** closes the app. Closing only the browser tab leaves it running.
+
 ### CLI workflow (advanced use)
 
 ```bash

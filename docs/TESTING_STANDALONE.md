@@ -10,7 +10,7 @@ Run through this checklist before uploading a release build.
 - [ ] `dist\M3M_RadCal.exe` exists and is < 400 MB
 - [ ] Double-click `dist\M3M_RadCal.exe` — GUI opens within 30 s
 - [ ] No console window appears
-- [ ] GUI title shows "m3m-radcal — Multispectral Calibration"
+- [ ] Browser tab title shows "M3M RadCal" and the page heading "Mavic 3M calibration"
 - [ ] "Browse" buttons open native folder-picker dialogs
 - [ ] Load a flight folder — image count and band list populate
 - [ ] Outline panel photos: photos with a visible marker are outlined without a window
@@ -21,7 +21,8 @@ Run through this checklist before uploading a release build.
 - [ ] Close and reopen: folders and panel values are remembered
 - [ ] Convert older results: a calibrated folder gets a `_webodm` copy
 - [ ] Generate QA Report: PDF is created in the calibrated output directory with reflectance histograms and panel correction summary
-- [ ] Close the GUI — process exits cleanly (no orphan Python processes)
+- [ ] Quit M3M RadCal during a calibration: it refuses and the calibration carries on
+- [ ] Quit M3M RadCal when idle: `M3M_RadCal.exe` disappears from Task Manager within a few seconds (closing only the browser tab leaves it running)
 
 ### Clean Windows machine (no Python installed)
 

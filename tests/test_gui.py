@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -109,3 +110,18 @@ def test_outlines_use_marker_then_window(
     # Drawing by hand skips detection and starts from the saved outline.
     list(gui._run_outlines(*folders, True))
     assert starts == [None, auto, drawn]
+
+
+def test_quit_refuses_while_a_step_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gui, "_running", threading.Lock())
+    monkeypatch.setattr(gui, "_quit", threading.Event())
+    with gui._running:
+        assert gui._quit_app().startswith("❌ Not closed")
+        assert list(gui._run_export("")) == [gui._BUSY]
+        assert list(gui._run_outlines("", "", False)) == [gui._BUSY]
+    assert not gui._quit.wait(1.5)
+
+    assert "has closed" in gui._quit_app()
+    assert gui._quit.wait(5)
+    # Nothing new may start once the app is closing.
+    assert list(gui._run_calibration("", False, False, *_form(""))) == [gui._BUSY]

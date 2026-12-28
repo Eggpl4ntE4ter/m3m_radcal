@@ -66,9 +66,13 @@ _ICON = {Level.OK: "✅", Level.WARN: "⚠️", Level.FAIL: "❌"}
 
 # Tkinter can only safely open one dialog at a time.
 _tk_lock = threading.Lock()
-# Set by the Stop button; one calibration runs at a time.
+# Set by the Stop button.
 _cancel = threading.Event()
+# Held while outlining, calibrating or converting: one at a time, and no quitting.
 _running = threading.Lock()
+_BUSY = "❌ Another step is still running. Wait for it to finish, then try again."
+# Set by the Quit button; launch() returns once it is set.
+_quit = threading.Event()
 
 log = logging.getLogger(__name__)
 
@@ -201,6 +205,19 @@ def _run_check(output_dir: str, webodm: bool, *form: Any) -> Generator[str, None
 def _run_outlines(
     pre_dir: str, post_dir: str, redo: bool
 ) -> Generator[str, None, None]:
+    """Outline the panel photos, unless another step is running."""
+    if not _running.acquire(blocking=False):
+        yield _BUSY
+        return
+    try:
+        yield from _outline_photos(pre_dir, post_dir, redo)
+    finally:
+        _running.release()
+
+
+def _outline_photos(
+    pre_dir: str, post_dir: str, redo: bool
+) -> Generator[str, None, None]:
     """Find the panel in each photo, opening the drawing window where that fails.
 
     A drawn band starts from the previous band's outline, since the four cameras
@@ -259,7 +276,7 @@ def _run_calibration(
 ) -> Generator[str, None, None]:
     """Check, calibrate, make WebODM copies and write the report."""
     if not _running.acquire(blocking=False):
-        yield "❌ A calibration is already running."
+        yield _BUSY
         return
     try:
         _cancel.clear()
@@ -347,10 +364,35 @@ def _stop() -> str:
     return "Stopping after the photos in progress…"
 
 
+def _quit_app() -> str:
+    """Close the app, unless a step is running."""
+    if not _running.acquire(blocking=False):
+        return (
+            "❌ Not closed: a step is still running. Wait for it to finish, or press "
+            "Stop if it is a calibration, then try again."
+        )
+    # The lock stays held so nothing new starts. The delay lets this reply reach
+    # the browser before the server goes away.
+    threading.Timer(1.0, _quit.set).start()
+    return "### M3M RadCal has closed\n\nYou can close this browser tab."
+
+
 def _run_export(
     input_dir: str, progress: gr.Progress = gr.Progress()
 ) -> Generator[str, None, None]:
-    """Convert an already calibrated folder to UInt16."""
+    """Convert an already calibrated folder, unless another step is running."""
+    if not _running.acquire(blocking=False):
+        yield _BUSY
+        return
+    try:
+        yield from _convert_folder(input_dir, progress)
+    finally:
+        _running.release()
+
+
+def _convert_folder(
+    input_dir: str, progress: gr.Progress
+) -> Generator[str, None, None]:
     try:
         source = _folder(input_dir, "calibrated photos")
     except InputError as exc:
@@ -538,16 +580,33 @@ def build_ui() -> gr.Blocks:
             export_btn = gr.Button("Convert", variant="primary")
             export_status = gr.Markdown()
             export_btn.click(_run_export, export_box, export_status)
+
+        gr.Markdown(
+            "Closing this browser tab leaves M3M RadCal running. Use Quit to close it."
+        )
+        quit_btn = gr.Button("Quit M3M RadCal")
+        quit_status = gr.Markdown()
+        quit_btn.click(_quit_app, None, quit_status, queue=False)
     return demo
 
 
 def launch(*, open_browser: bool = True) -> None:
-    build_ui().launch(
+    """Serve the app until the Quit button or Ctrl+C."""
+    demo = build_ui()
+    demo.launch(
         inbrowser=open_browser,
         server_name="127.0.0.1",
         theme=gr.themes.Soft(),
         quiet=True,
+        prevent_thread_lock=True,
     )
+    try:
+        # Waiting in short steps keeps Ctrl+C working on Windows.
+        while not _quit.wait(0.5):
+            pass
+    except KeyboardInterrupt:
+        pass
+    demo.close()
 
 
 if __name__ == "__main__":
