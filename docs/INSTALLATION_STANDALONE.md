@@ -96,7 +96,7 @@ Each numbered step shows whether it is done and what it still needs.
 
 4. **Check flight**: fix anything marked with a red cross.
 
-5. **Calibrate**: keep "Make copies for WebODM on Windows" ticked for a native Windows WebODM installation. The upload folder is shown when it finishes.
+5. **Calibrate**: under "Save photos as", choose "UInt16, for WebODM" (WebODM in Docker also reads Float32), "Float32, for analysis in other software", or "Both". The upload folder is shown when it finishes.
 
 6. **Quality report** — written automatically when "Write a quality report" is ticked. The PDF is saved in your output folder containing:
    - Reflectance histograms per band

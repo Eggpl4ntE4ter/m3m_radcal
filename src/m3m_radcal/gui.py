@@ -14,6 +14,7 @@ import time
 import warnings
 import webbrowser
 from collections.abc import Callable, Generator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,19 @@ _CENTERS: dict[str, VignetteCenter] = {
     ),
     "DJI guide for all bands (CalibratedOpticalCenter)": VignetteCenter.OPTICAL,
     "Same as ODM for all bands (VignettingCenter)": VignetteCenter.CAMERA,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _Format:
+    float32: bool
+    uint16: bool
+
+
+_FORMATS: dict[str, _Format] = {
+    "UInt16, for WebODM": _Format(float32=False, uint16=True),
+    "Float32, for analysis in other software": _Format(float32=True, uint16=False),
+    "Both": _Format(float32=True, uint16=True),
 }
 _ICON = {Level.OK: "✅", Level.WARN: "⚠️", Level.FAIL: "❌"}
 
@@ -127,7 +141,7 @@ def _folder(text: str, label: str) -> Path:
 
 
 def _output_dirs(flight_dir: Path, text: str) -> tuple[Path, Path]:
-    """Return (reflectance folder, WebODM copies folder)."""
+    """Return (Float32 folder, UInt16 folder for WebODM)."""
     cleaned = (text or "").strip().strip('"')
     out = (
         Path(cleaned)
@@ -195,18 +209,38 @@ def _load(
 # ---------------------------------------------------------------------------
 
 
-def _run_check(output_dir: str, webodm: bool, *form: Any) -> Generator[str, None, None]:
+def _run_check(
+    output_dir: str, format_label: str, *form: Any
+) -> Generator[str, None, None]:
     yield "Reading photos…"
     try:
         source, flight = _load(*form)
-        out, _ = _output_dirs(source, output_dir)
-        checks = check_flight(flight, out, uint16=webodm)
+        _, _, checks = _check_output(source, flight, output_dir, format_label)
     except Exception as exc:
         yield f"❌ {exc}"
         return
     ready = not any(c.level is Level.FAIL for c in checks)
     heading = "### Ready to calibrate" if ready else "### Fix these before calibrating"
     yield f"{heading}\n\n{_checks_markdown(checks)}"
+
+
+def _check_output(
+    source: Path, flight: Flight, output_dir: str, format_label: str
+) -> tuple[Path | None, Path | None, list[Check]]:
+    """Return the Float32 and UInt16 folders, None if not wanted, and the checks."""
+    chosen = _FORMATS[format_label]
+    float_dir, uint_dir = _output_dirs(source, output_dir)
+    checks = check_flight(
+        flight,
+        float_dir if chosen.float32 else uint_dir,
+        uint16=chosen.uint16,
+        float32=chosen.float32,
+    )
+    return (
+        float_dir if chosen.float32 else None,
+        uint_dir if chosen.uint16 else None,
+        checks,
+    )
 
 
 def _run_outlines(
@@ -282,11 +316,11 @@ def _outline_photos(
 
 def _run_calibration(
     output_dir: str,
-    webodm: bool,
+    format_label: str,
     report: bool,
     *form: Any,
 ) -> Generator[str, None, None]:
-    """Check, calibrate, make WebODM copies and write the report."""
+    """Check, calibrate in the chosen formats and write the report."""
     if not _running.acquire(blocking=False):
         yield _BUSY
         return
@@ -294,8 +328,9 @@ def _run_calibration(
         _cancel.clear()
         yield "Reading photos…"
         source, flight = _load(*form)
-        out, webodm_dir = _output_dirs(source, output_dir)
-        checks = check_flight(flight, out, uint16=webodm)
+        float_dir, uint_dir, checks = _check_output(
+            source, flight, output_dir, format_label
+        )
         if any(c.level is Level.FAIL for c in checks):
             yield f"### Fix these before calibrating\n\n{_checks_markdown(checks)}"
             return
@@ -306,7 +341,7 @@ def _run_calibration(
         results: list[CalibrationResult] = []
         failures: list[str] = []
         for outcome in calibrate_flight(
-            flight, out, uint16_dir=webodm_dir if webodm else None, cancel=_cancel
+            flight, float_dir, uint16_dir=uint_dir, cancel=_cancel
         ):
             if outcome.result is not None:
                 results.append(outcome.result)
@@ -330,16 +365,18 @@ def _run_calibration(
             "### Finished" if not failures else "### Finished with errors",
             f"{len(results)} of {total} photos calibrated in "
             f"{_minutes(time.monotonic() - started)}.",
-            f"**Reflectance photos:** `{out}`",
         ]
-        if webodm:
+        if uint_dir is not None:
             lines.append(
-                f"**Upload these to WebODM:** `{webodm_dir}`, with "
+                f"**Upload these to WebODM (UInt16):** `{uint_dir}`, with "
                 "`radiometric-calibration` set to `none`"
             )
-        if report and results:
+        if float_dir is not None:
+            lines.append(f"**For analysis (Float32):** `{float_dir}`")
+        report_dir = float_dir or uint_dir
+        if report and results and report_dir is not None:
             yield "\n\n".join([*lines, "Writing the quality report…"])
-            lines.append(_write_report(out, flight, results))
+            lines.append(_write_report(report_dir, flight, results))
         yield "\n\n".join([*lines, *failures[:10], notes])
     except Exception as exc:
         log.exception("Calibration stopped")
@@ -582,7 +619,8 @@ def build_ui() -> gr.Blocks:
         quit_status = gr.Markdown(elem_classes="result")
         quit_btn.click(_quit_app, None, quit_status, queue=False)
         with gr.Tab("Calibrate a flight"):
-            _build_calibrate_tab(demo)
+            with gr.Column(elem_id="steps"):
+                _build_calibrate_tab(demo)
         with gr.Tab("Convert older results"):
             _build_convert_tab()
     return demo
@@ -600,7 +638,7 @@ def _build_calibrate_tab(demo: gr.Blocks) -> None:
     with gr.Column(elem_classes="step"):
         head_1 = gr.HTML(heads[0])
         flight_box = _folder_row(
-            "Folder with the flight photos",
+            "Flight photos folder",
             folders[0],
             "Folder with the DJI _MS_ .TIF files",
         )
@@ -617,12 +655,12 @@ def _build_calibrate_tab(demo: gr.Blocks) -> None:
             visible=_MODES[mode_label] is not CalibrationMode.DLS_ONLY
         ) as panel_step:
             pre_box = _folder_row(
-                "Folder with the panel photos from before the flight",
+                "Panel photos from before the flight",
                 folders[1],
                 "Four .TIF files, one per band",
             )
             post_box = _folder_row(
-                "Folder with the panel photos from after the flight",
+                "Panel photos from after the flight",
                 folders[2],
                 "Four .TIF files, one per band",
             )
@@ -661,22 +699,27 @@ def _build_calibrate_tab(demo: gr.Blocks) -> None:
 
     with gr.Column(elem_classes="step"):
         head_3 = gr.HTML(heads[2])
-        with gr.Row():
-            webodm = gr.Checkbox(
-                value=bool(saved.get("webodm", True)),
-                label="Make copies for WebODM on Windows",
-                container=False,
-            )
-            report = gr.Checkbox(
-                value=bool(saved.get("report", True)),
-                label="Write a quality report",
-                container=False,
-            )
+        output_format = gr.Radio(
+            list(_FORMATS),
+            value=_pick(saved, "output_format", _FORMATS),
+            label="Save photos as",
+            info="WebODM on Windows only reads UInt16; in Docker it reads both. "
+            "Float32 keeps full precision and values outside 0 to 1.",
+            elem_classes="choices",
+        )
+        report = gr.Checkbox(
+            value=bool(saved.get("report", True)),
+            label="Write a quality report",
+            container=False,
+        )
         with gr.Accordion("More options", open=False):
             output_box = _folder_row(
                 "Output folder",
                 "",
                 "Leave blank for a new folder beside the flight photos",
+            )
+            gr.Markdown(
+                "UInt16 photos go to a folder of the same name ending in `_webodm`."
             )
             center = gr.Radio(
                 list(_CENTERS),
@@ -687,9 +730,11 @@ def _build_calibrate_tab(demo: gr.Blocks) -> None:
                 elem_classes="choices",
             )
         with gr.Row(elem_classes="action-row"):
-            check_btn = gr.Button("Check flight")
-            run_btn = gr.Button("Calibrate", variant="primary", scale=2)
-            stop_btn = gr.Button("Stop", variant="stop", interactive=False)
+            check_btn = gr.Button("Check flight", min_width=110)
+            run_btn = gr.Button("Calibrate", variant="primary", scale=2, min_width=110)
+            stop_btn = gr.Button(
+                "Stop", variant="stop", interactive=False, min_width=80
+            )
         status = gr.Markdown(elem_classes="result")
 
     form = [flight_box, pre_box, post_box, mode, center, serial, cal_date, *reflectance]
@@ -729,16 +774,17 @@ def _build_calibrate_tab(demo: gr.Blocks) -> None:
         _step_heads, step_inputs, step_heads, show_progress="hidden"
     )
     check_btn.click(
-        _run_check, [output_box, webodm, *form], status, show_progress="hidden"
+        _run_check, [output_box, output_format, *form], status, show_progress="hidden"
     )
     run_btn.click(
-        lambda w, r: save_settings({"webodm": w, "report": r}), [webodm, report]
+        lambda f, r: save_settings({"output_format": f, "report": r}),
+        [output_format, report],
     )
     run_btn.click(
         lambda: _run_buttons(running=True), None, run_buttons, show_progress="hidden"
     ).then(
         _run_calibration,
-        [output_box, webodm, report, *form],
+        [output_box, output_format, report, *form],
         status,
         show_progress="hidden",
     ).then(
@@ -751,7 +797,7 @@ def _build_convert_tab() -> None:
     with gr.Column(elem_classes="step"):
         gr.Markdown(
             "Make WebODM copies of a folder that was already calibrated. "
-            "New calibrations can do this in step 3."
+            "New calibrations can save UInt16 directly in step 3."
         )
         export_box = _folder_row(
             "Folder with the calibrated photos", "", "Folder with _REFL.TIF files"

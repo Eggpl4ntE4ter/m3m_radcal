@@ -74,9 +74,10 @@ Each numbered step shows whether it is done and what it still needs.
 3. **Calibrate**: **Check flight** lists problems before a long run: swapped or
    missing panel folders, unreadable files, invalid sun sensor, overexposed or
    uneven panel outlines, before/after drift, disk space. **Calibrate** runs
-   everything in one go: reflectance photos in `<flight>_reflectance`, UInt16
-   copies for Windows WebODM in `<flight>_reflectance_webodm`, and the quality
-   report. The output folder and vignetting centre are under **More options**.
+   everything in one go, with the quality report. **Save photos as** sets the
+   format: UInt16 for WebODM (in `<flight>_reflectance_webodm`), Float32 for
+   analysis in other software (in `<flight>_reflectance`), or both. WebODM on
+   Windows only reads UInt16; WebODM in Docker reads both. The output folder and vignetting centre are under **More options**.
 
 **Convert older results** makes WebODM copies of a folder calibrated earlier.
 

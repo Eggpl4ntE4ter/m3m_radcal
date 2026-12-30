@@ -78,7 +78,7 @@ def test_steps_say_what_is_missing(tmp_path: Path) -> None:
 
 def test_missing_folder_gives_plain_message() -> None:
     assert (
-        list(gui._run_check("", False, *_form("")))[-1]
+        list(gui._run_check("", next(iter(gui._FORMATS)), *_form("")))[-1]
         == "❌ Choose the flight photos folder."
     )
 
@@ -90,11 +90,37 @@ def test_calibration_end_to_end_with_quoted_path(
     raw = tmp_path / "flight"
     raw.mkdir()
     (raw / "a_MS_NIR.TIF").write_bytes(sample_nir_tiff.read_bytes())
-    last = list(gui._run_calibration("", True, False, *_form(f'"{raw}"')))[-1]
+    last = list(gui._run_calibration("", "Both", False, *_form(f'"{raw}"')))[-1]
     assert last.startswith("### Finished\n")
     assert (tmp_path / "flight_reflectance" / "a_MS_NIR_REFL.TIF").exists()
     assert (tmp_path / "flight_reflectance_webodm" / "a_MS_NIR_REFL.TIF").exists()
     assert settings.load_settings()["panel_values"] == list(_VALUES)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("label", "dtypes"),
+    [
+        ("UInt16, for WebODM", {"flight_reflectance_webodm": "uint16"}),
+        ("Float32, for analysis in other software", {"flight_reflectance": "float32"}),
+    ],
+)
+def test_only_the_chosen_format_is_written(
+    tmp_path: Path, sample_nir_tiff: Path, label: str, dtypes: dict[str, str]
+) -> None:
+    import rasterio
+
+    raw = tmp_path / "flight"
+    raw.mkdir()
+    (raw / "a_MS_NIR.TIF").write_bytes(sample_nir_tiff.read_bytes())
+    last = list(gui._run_calibration("", label, True, *_form(str(raw))))[-1]
+    written = {p.parent.name: p for p in tmp_path.glob("flight_*/*_REFL.TIF")}
+    assert written.keys() == dtypes.keys()
+    for folder, dtype in dtypes.items():
+        with rasterio.open(written[folder]) as src:
+            assert src.dtypes[0] == dtype
+        assert (tmp_path / folder / "qa_report.pdf").exists()
+    assert ("WebODM (UInt16)" in last) == ("uint16" in dtypes.values())
 
 
 @pytest.mark.integration
@@ -165,7 +191,7 @@ def test_quit_refuses_while_a_step_runs(monkeypatch: pytest.MonkeyPatch) -> None
     assert "has closed" in gui._quit_app()
     assert gui._quit.wait(5)
     # Nothing new may start once the app is closing.
-    assert list(gui._run_calibration("", False, False, *_form(""))) == [gui._BUSY]
+    assert list(gui._run_calibration("", "Both", False, *_form(""))) == [gui._BUSY]
 
 
 def test_closing_the_window_asks_only_while_a_step_runs(

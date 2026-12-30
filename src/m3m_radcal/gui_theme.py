@@ -74,9 +74,7 @@ def build_theme() -> gr.themes.Base:
 
 
 CSS = f"""
-.gradio-container {{
-    width: 100% !important; max-width: 940px !important; margin: 0 auto !important;
-}}
+.gradio-container {{ width: 100% !important; max-width: none !important; }}
 footer {{ display: none !important; }}
 
 #app-header {{
@@ -90,6 +88,15 @@ footer {{ display: none !important; }}
     flex: 0 0 auto; min-width: 90px;
 }}
 #quit:hover {{ background: {BLUE}; }}
+
+/* One step per row, or side by side and as tall as the window when it is wide. */
+#steps {{ gap: 16px; }}
+@media (min-width: 1250px) {{
+    #steps {{
+        display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+        min-height: calc(100vh - 215px);
+    }}
+}}
 
 .step {{
     background: #fff; border: 1px solid {_LINE}; border-radius: 8px;
@@ -131,6 +138,7 @@ footer {{ display: none !important; }}
 }}
 .progress div {{ height: 100%; background: {CYAN}; }}
 .action-row {{ align-items: center; }}
+.action-row button {{ white-space: nowrap; padding-left: 8px; padding-right: 8px; }}
 .block.result:not(:has(p, h3)) {{ display: none; }}
 .block.result {{
     background: {_PAGE}; border-left: 4px solid {CYAN};

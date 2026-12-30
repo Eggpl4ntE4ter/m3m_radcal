@@ -171,7 +171,11 @@ def load_flight(
 
 
 def check_flight(
-    flight: Flight, output_dir: Path | None = None, *, uint16: bool = False
+    flight: Flight,
+    output_dir: Path | None = None,
+    *,
+    uint16: bool = False,
+    float32: bool = True,
 ) -> list[Check]:
     """Return everything worth knowing before a long run, worst problems as FAIL."""
     if not flight.images:
@@ -190,7 +194,7 @@ def check_flight(
         checks += _certificate_checks(flight.certificate)
         checks += _panel_checks(flight)
     if output_dir is not None:
-        checks += _output_checks(flight.images, output_dir, uint16)
+        checks += _output_checks(flight.images, output_dir, uint16, float32)
     return checks
 
 
@@ -395,7 +399,10 @@ def _drift_check(flight: Flight, needed: set[str]) -> Check:
 
 
 def _output_checks(
-    images: Sequence[M3MImageMetadata], output_dir: Path, uint16: bool
+    images: Sequence[M3MImageMetadata],
+    output_dir: Path,
+    uint16: bool,
+    float32: bool,
 ) -> list[Check]:
     if output_dir.resolve() == images[0].file_path.parent.resolve():
         return [
@@ -404,7 +411,7 @@ def _output_checks(
     existing = next((p for p in [output_dir, *output_dir.parents] if p.exists()), None)
     if existing is None:
         return [Check(Level.FAIL, f"The output location does not exist: {output_dir}")]
-    need = len(images) * (_BYTES_PER_IMAGE + (_BYTES_PER_UINT16 if uint16 else 0))
+    need = len(images) * (_BYTES_PER_IMAGE * float32 + _BYTES_PER_UINT16 * uint16)
     free = shutil.disk_usage(existing).free
     if need > free:
         return [
@@ -424,7 +431,7 @@ def _output_checks(
 
 def calibrate_flight(
     flight: Flight,
-    output_dir: Path,
+    output_dir: Path | None,
     *,
     uint16_dir: Path | None = None,
     workers: int = DEFAULT_WORKERS,
@@ -434,9 +441,11 @@ def calibrate_flight(
     """Calibrate every image, yielding each outcome as it finishes.
 
     One failed image never stops the rest.  Setting ``cancel`` finishes the
-    images in progress and starts no new ones.
+    images in progress and starts no new ones.  Float32 photos go to output_dir and
+    UInt16 ones to uint16_dir; either can be None.
     """
-    output_dir.mkdir(parents=True, exist_ok=True)
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
     endpoints: dict[str, tuple[float, float]] = {}
     if flight.needs_panel:
         if flight.certificate is None:
@@ -453,7 +462,9 @@ def calibrate_flight(
         try:
             result = calibrate(
                 raw_image_path=md.file_path,
-                output_path=output_path(output_dir, md.file_path),
+                output_path=(
+                    output_path(output_dir, md.file_path) if output_dir else None
+                ),
                 mode=flight.mode,
                 panel_certificate=flight.certificate,
                 panel_pre=flight.pre.captures.get(md.band_name),

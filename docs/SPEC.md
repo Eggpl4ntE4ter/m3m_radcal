@@ -643,7 +643,9 @@ def export_uint16_batch(
 - This conversion is **lossy** — quantisation step is 1/65535 ≈ 0.0015%.
   For vegetation science or precision agriculture, use the Float32 outputs.
 - The `calibrate` command always produces Float32. `export-uint16` is a
-  separate, optional post-processing step.
+  separate, optional post-processing step. The GUI offers UInt16 only (the
+  default, for WebODM), Float32 only, or both. UInt16-only runs skip the Float32
+  file; the pixels are the same as exporting afterwards.
 - Input files must be `*_REFL.TIF` (the output of `calibrate`). Raw TIFFs
   should never be passed to this command.
 - Values outside [0, 1] are clipped before scaling (calibration edge cases
@@ -659,7 +661,7 @@ def export_uint16_batch(
 
 Launched via `m3m-radcal gui` or by double-clicking the standalone `.exe`. Exposes the `calibrate`, `export-uint16`, and `qa` workflows as tabbed Gradio interfaces. All processing is delegated to the same Python functions used by the CLI — the GUI adds no calibration logic of its own.
 
-The calibrate tab is three numbered steps (flight photos, reflectance panel, calibrate). Each holds its own inputs and buttons, and its heading says what is still missing. Colours are InnoTech Alberta's, from the Alberta Innovates Brand Guidelines (January 2020), pp. 26 and 29; see `gui_theme.py`.
+The calibrate tab is three numbered steps (flight photos, reflectance panel, calibrate). Each holds its own inputs and buttons, and its heading says what is still missing. The steps fill the window: stacked when it is narrow, side by side from 1250 px. Colours are InnoTech Alberta's, from the Alberta Innovates Brand Guidelines (January 2020), pp. 26 and 29; see `gui_theme.py`.
 
 ```python
 def launch(open_browser: bool = True) -> None:

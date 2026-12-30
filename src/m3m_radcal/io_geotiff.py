@@ -33,18 +33,36 @@ def read_raw_image(path: Path) -> np.ndarray:
         return src.read(1)  # type: ignore[no-any-return]
 
 
+def read_reflectance(path: Path) -> np.ndarray:
+    """Read a calibrated Float32 or UInt16 photo as float32 reflectance.
+
+    Missing pixels are NODATA in both cases.  In UInt16 files 0 is the missing
+    value, so a true reflectance of 0 is also returned as missing.
+    """
+    with rasterio.open(path) as src:
+        data = src.read(1)
+        nodata = src.nodata
+    image: np.ndarray = data.astype(np.float32)
+    if data.dtype == np.uint16:
+        image /= SCALE_FACTOR
+    if nodata is not None:
+        image[data == nodata] = NODATA
+    return image
+
+
 def write_calibrated_image(
-    output_path: Path,
+    output_path: Path | None,
     reflectance_image: np.ndarray,
     source_metadata: M3MImageMetadata,
     calibration_info: dict[str, Any],
     uint16_path: Path | None = None,
 ) -> None:
-    """Write a 32-bit float GeoTIFF with reflectance values.
+    """Write reflectance as a Float32 GeoTIFF, a UInt16 one, or both.
 
     Pixel data is written by rasterio (LZW-compressed, nodata=-9999).
-    If uint16_path is given, a UInt16 copy for native Windows WebODM is written
+    If uint16_path is given, a UInt16 version for native Windows WebODM is written
     in the same pass; it is identical to running export-uint16 afterwards.
+    output_path may be None to write only that one.
 
     XMP is copied from the source in a single rasterio pass and the
     m3m_radcal:Calibrated tag is injected into the raw XMP string.
@@ -56,7 +74,6 @@ def write_calibrated_image(
     """
     source_path = source_metadata.file_path
     image = reflectance_image.astype(np.float32)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
 
     with rasterio.open(source_path) as src:
         crs = src.crs
@@ -65,12 +82,14 @@ def write_calibrated_image(
 
     xmp_out = _inject_calibration_xmp(xmp_str, calibration_info) if xmp_str else xmp_str
 
-    outputs: list[tuple[Path, np.ndarray, float]] = [(output_path, image, NODATA)]
+    outputs: list[tuple[Path, np.ndarray, float]] = []
+    if output_path is not None:
+        outputs.append((output_path, image, NODATA))
     if uint16_path is not None:
-        uint16_path.parent.mkdir(parents=True, exist_ok=True)
         outputs.append((uint16_path, to_uint16(image), NODATA_UINT16))
 
     for path, data, nodata in outputs:
+        path.parent.mkdir(parents=True, exist_ok=True)
         with rasterio.open(
             path,
             mode="w",
@@ -88,7 +107,7 @@ def write_calibrated_image(
             if xmp_out:
                 dst.update_tags(ns="xml:XMP", **{"xml:XMP": xmp_out})
         _copy_exif_gps(source_path, path)
-    logger.debug("Wrote calibrated GeoTIFF: %s", output_path)
+        logger.debug("Wrote calibrated GeoTIFF: %s", path)
 
 
 def _copy_exif_gps(src: Path, dst: Path) -> None:
