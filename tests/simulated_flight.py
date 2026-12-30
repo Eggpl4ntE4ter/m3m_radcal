@@ -45,12 +45,18 @@ def write_flight(
     sample: Path,
     *,
     fault: Fault = lambda minute, line, band: 1.0,
+    sun_slope: float = 0.0,
+    camera_slope: float = 0.0,
     lines: int = 6,
     per_line: int = 7,
     uint16: bool = False,
     mode: str = "hybrid",
 ) -> list[Path]:
-    """Fly ``lines`` parallel lines in alternating directions; return the files."""
+    """Fly ``lines`` parallel lines in alternating directions; return the files.
+
+    The slopes brighten each photo from edge to edge by that fraction, towards the
+    east on the ground (sun) or towards the right of the frame (camera).
+    """
     folder.mkdir(parents=True, exist_ok=True)
     with rasterio.open(sample) as src:
         template = src.tags(ns="xml:XMP")["xml:XMP"]
@@ -66,11 +72,14 @@ def write_flight(
         east0 = line * 15.0
         north0 = (step if up else per_line - 1 - step) * 10.0
         minute = shot * 0.25
+        flipped = not up
         c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
         east = east0 + right * c + ahead * s
         north = north0 - right * s + ahead * c
         for band, suffix in _SUFFIX.items():
             image = ground(band, east, north) * fault(minute, line, band)
+            image = image * (1 + sun_slope * (east - east0) / np.ptp(right))
+            image = image * (1 + camera_slope * right / np.ptp(right))
             image = (image + rng.normal(0, 0.004, image.shape)).astype(np.float32)
             image[0, 0] = NODATA
             tags = {
@@ -81,7 +90,9 @@ def write_flight(
                 "GpsLongitude": (
                     f"{_LON + east0 / 111_320 / math.cos(math.radians(_LAT)):.9f}"
                 ),
-                "GimbalYawDegree": f"{yaw:.2f}",
+                # DJI writes some headings turned by 180 degrees with roll 180.
+                "GimbalYawDegree": f"{0.0 if flipped else yaw:.2f}",
+                "GimbalRollDegree": f"{180.0 if flipped else 0.0:.2f}",
                 "CalibratedFocalLength": f"{_FOCAL:.6f}",
                 "Irradiance": f"{10000 * (1 + 0.1 * math.sin(minute)):.3f}",
             }

@@ -42,7 +42,7 @@ class Photo:
     east: float  # metres from the middle of the flight
     north: float
     height: float  # above take-off, metres
-    yaw: float  # degrees clockwise from north
+    yaw: float  # degrees clockwise from north that the top of the photo faces
     pitch: float  # gimbal, -90 is straight down
     focal_px: float
     size_px: tuple[int, int]  # rows, columns
@@ -221,7 +221,9 @@ def _summarise(
         east=(md.gps_lon - lon0) * _METRES_PER_DEGREE * math.cos(math.radians(lat0)),
         north=(md.gps_lat - lat0) * _METRES_PER_DEGREE,
         height=md.relative_altitude_m,
-        yaw=md.gimbal_yaw,
+        # Looking straight down, yaw and roll turn about the same axis, and DJI
+        # writes one direction either as (yaw, 0) or as (yaw - 180, roll 180).
+        yaw=(md.gimbal_yaw + md.gimbal_roll) % 360.0,
         pitch=md.gimbal_pitch,
         focal_px=md.calibrated_focal_length_px,
         size_px=(image.shape[0], image.shape[1]),

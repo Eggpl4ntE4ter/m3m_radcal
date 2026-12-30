@@ -75,6 +75,12 @@ _PANEL_NOTE_PCT = 5.0
 _PANEL_CHECK_PCT = 10.0
 _TILTED_CHECK_PCT = 10.0
 
+_NO_MATCH = "The photos could not be matched to each other on the ground."
+_NO_MATCH_ADVICE = (
+    "Ignore the spatial and temporal numbers. This happens over very even or hilly "
+    "ground, or if position or heading are wrong in the photos."
+)
+
 _PANEL_PAGE, _SPATIAL_PAGE, _TEMPORAL_PAGE, _VALUES_PAGE = 2, 3, 4, 5
 _WIDTH = 180.0  # mm between the margins of an A4 page
 
@@ -306,11 +312,16 @@ def _spatial_finding(stats: QAStats) -> Finding:
             "No overlapping photos looking straight down were found.",
             _SPATIAL_PAGE,
         )
-    band = max(stats.overlaps, key=lambda b: stats.overlaps[b].typical)
-    worst = stats.overlaps[band].typical
+    judged = {b: o for b, o in stats.overlaps.items() if o.reliable}
+    if not judged:
+        return Finding(
+            Level.NOT_CHECKED, name, _NO_MATCH, _SPATIAL_PAGE, _NO_MATCH_ADVICE
+        )
+    band = max(judged, key=lambda b: judged[b].typical)
+    worst = judged[band].typical
     if not stats.absolute:
         relative = max(
-            100.0 * o.typical / o.level for o in stats.overlaps.values() if o.level
+            100.0 * o.typical / o.level for o in judged.values() if o.level
         )
         return Finding(
             Level.NOT_CHECKED,
@@ -329,7 +340,7 @@ def _spatial_finding(stats: QAStats) -> Finding:
             "Look at the maps for stripes (changing light) or single odd photos "
             "(cloud shadow).",
         )
-    odd = {b: _n_odd(o) for b, o in stats.overlaps.items()}
+    odd = {b: _n_odd(o) for b, o in judged.items()}
     if any(odd.values()):
         most = max(odd, key=lambda b: odd[b])
         return Finding(
@@ -344,8 +355,14 @@ def _spatial_finding(stats: QAStats) -> Finding:
 
 def _temporal_finding(stats: QAStats) -> Finding:
     name = "Temporal consistency"
+    if stats.overlaps and not any(o.reliable for o in stats.overlaps.values()):
+        return Finding(
+            Level.NOT_CHECKED, name, _NO_MATCH, _TEMPORAL_PAGE
+        )
     drifts = {
-        b: o.drift for b, o in stats.overlaps.items() if math.isfinite(o.drift)
+        b: o.drift
+        for b, o in stats.overlaps.items()
+        if o.reliable and math.isfinite(o.drift)
     }
     if not drifts:
         return Finding(
@@ -369,10 +386,11 @@ def _temporal_finding(stats: QAStats) -> Finding:
         )
     band = max(drifts, key=lambda b: abs(drifts[b]))
     text = (
-        f"Estimated drift from first to last photo is at most "
-        f"{max(abs(drifts[band]), 0.001):.3f} ({band})."
+        f"The largest estimated drift from first to last photo is "
+        f"{_drift(stats.overlaps[band])} ({band})."
     )
-    if abs(drifts[band]) > TOLERANCE:
+    sure = {b: 2 * stats.overlaps[b].drift_error for b in drifts}
+    if any(abs(d) > max(TOLERANCE, sure[b]) for b, d in drifts.items()):
         return Finding(
             Level.CHECK,
             name,
@@ -380,6 +398,14 @@ def _temporal_finding(stats: QAStats) -> Finding:
             _TEMPORAL_PAGE,
             "Plots flown early and late are not fully comparable. Compare the "
             "sunlight and panel charts to see when the light changed.",
+        )
+    if any(abs(d) + sure[b] > TOLERANCE for b, d in drifts.items()):
+        return Finding(
+            Level.NOTE,
+            name,
+            f"{text} That is too uncertain to tell whether it is within "
+            f"{TOLERANCE:.2f}.",
+            _TEMPORAL_PAGE,
         )
     return Finding(Level.OK, name, text, _TEMPORAL_PAGE)
 
@@ -579,6 +605,13 @@ def _signed(value: float) -> str:
     return f"{value:+.1f}" if abs(value) >= 0.05 else "0.0"
 
 
+def _drift(overlaps: Overlaps) -> str:
+    """Drift with twice its standard error, which covers about 95%."""
+    if not math.isfinite(overlaps.drift):
+        return "-"
+    return f"{_num(overlaps.drift, sign=True)} \xb1 {2 * overlaps.drift_error:.3f}"
+
+
 def _pct_of(value: float, level: float, *, sign: bool = False) -> str:
     if not math.isfinite(value) or not level:
         return "-"
@@ -692,11 +725,12 @@ def _facts(stats: QAStats) -> list[tuple[str, str]]:
                                          for p in photos}))),
     ]
     if stats.certificate is not None and stats.absolute:
+        issued = stats.certificate.calibration_date
+        late = " (after this flight)" if issued > _local(stats, "%Y-%m-%d") else ""
         facts.append(
             (
                 "Panel",
-                f"{stats.certificate.panel_serial}, certificate dated "
-                f"{stats.certificate.calibration_date}",
+                f"{stats.certificate.panel_serial}, certificate dated {issued}{late}",
             )
         )
     facts.append(("Folder", str(stats.calibrated_dir)))
@@ -764,6 +798,7 @@ def _draw_panel(changes: Sequence[PanelChange]) -> Figure:
             f"{v:+.1f}%", (v, yi), xytext=(4 if v >= 0 else -4, 0),
             textcoords="offset points", va="center",
             ha="left" if v >= 0 else "right", fontsize=8.5, color=_INK,
+            bbox={"facecolor": "white", "edgecolor": "none", "pad": 1},
         )
     limit = max(12.0, 1.25 * max(abs(v) for v in values))
     for mark in (_PANEL_NOTE_PCT, _PANEL_CHECK_PCT):
@@ -825,8 +860,9 @@ def _page_spatial(pdf: _PDF, stats: QAStats, finding: Finding) -> None:
         pdf.heading("The average photo: is it even from centre to corner?")
         pdf.figure(_draw_frames(stats.frames))
         pdf.text_block(
-            "All photos of a band averaged, so that the ground evens out. Rings or "
-            "dark corners are vignetting that was not fully corrected (DJI Eq. 7-8). "
+            "All photos of a band averaged. Straight stripes are crop rows or plots "
+            "that line up with the flight lines. Rings or dark corners are "
+            "vignetting that was not fully corrected (DJI Eq. 7-8). "
             "A smooth slope from one side to the other is normal sun-angle effect. "
             "This part has no pass limit.",
             size=8.5,
@@ -950,7 +986,7 @@ def _page_temporal(pdf: _PDF, stats: QAStats, finding: Finding) -> None:
                 [
                     b,
                     _num(o.revisit_typical),
-                    _num(o.drift, sign=True),
+                    _drift(o),
                     _pct_of(o.drift, o.level, sign=True),
                     f"{np.ptp(light[b][1]):.0f}%" if b in light else "-",
                 ]
@@ -972,7 +1008,8 @@ def _page_temporal(pdf: _PDF, stats: QAStats, finding: Finding) -> None:
         pdf.text_block(
             "Each dot compares two photos of the same ground from different flight "
             f"lines. {note}The line is the middle value; if it moves steadily away "
-            "from zero, the result drifted.",
+            "from zero, the result may have drifted. The drift in the table also "
+            "allows for flight direction and viewing angle.",
             size=8.5,
             colour=_MUTED,
         )
@@ -980,13 +1017,14 @@ def _page_temporal(pdf: _PDF, stats: QAStats, finding: Finding) -> None:
         pdf.heading("Sunlight measured by the drone")
         pdf.figure(_draw_series(stats, light, "% of flight median"))
         pdf.text_block(
-            "Dips are usually clouds. "
+            "Irregular dips are usually clouds. Regular steps that follow the flight "
+            "lines come from the drone leaning, not from the light. "
             + (
                 "Panel-only mode does not correct for them, so any change here goes "
                 "straight into the result."
                 if stats.mode is CalibrationMode.PANEL_ONLY
                 else "The calibration divides by this reading (DJI Eq. 4), so changes "
-                "here are normal and should not show up in the chart above."
+                "in the light should not show up in the chart above."
             ),
             size=8.5,
             colour=_MUTED,
@@ -1153,7 +1191,8 @@ def _page_values(pdf: _PDF, stats: QAStats, finding: Finding) -> None:
         if stats.absolute:
             text += (
                 " As a rough guide, plants are about 0.4-0.7 in NIR and 0.05-0.15 "
-                "in Red, and bare soil is about 0.20-0.35 in all bands."
+                "in Red, and bare soil is about 0.20-0.35 in all bands. These ranges "
+                "are not part of the checks."
             )
         pdf.text_block(text, size=8.5, colour=_MUTED)
 

@@ -25,11 +25,14 @@ from m3m_radcal.qa_photos import Photo
 TOLERANCE = 0.02
 # Photos this far apart in time come from different flight lines.
 REVISIT_SECONDS = 60.0
+# Below this correlation the layout failed (or the ground has no pattern to match).
+MIN_MATCH = 0.5
 
 _MIN_OVERLAP = 0.25  # share of a photo's blocks that the other photo also covers
 _MAX_TILT = 10.0  # degrees away from straight down
 _MIN_HEIGHT = 5.0  # metres; below this it is a panel photo, not a survey photo
-_MIN_REVISITS = 20
+_MIN_REVISITS = 40
+_JACKKNIFE_GROUPS = 10
 _MIN_FRAMES = 10
 
 
@@ -45,6 +48,8 @@ class Overlaps:
     level: float  # median reflectance, to express differences in percent
     duration_s: float
     match: float  # median correlation of the two photos over the shared ground
+    drift: float  # change of unchanged ground over the whole flight, NaN if unknown
+    drift_error: float  # standard error of drift
 
     @property
     def typical(self) -> float:
@@ -65,21 +70,9 @@ class Overlaps:
         return _median(np.abs(self.difference[self.revisits]))
 
     @property
-    def drift(self) -> float:
-        """Change in reflectance of unchanged ground from first to last photo.
-
-        The slope through zero of difference against time gap, fitted by least
-        absolute deviations so that single odd photos do not matter, times the
-        length of the flight. Neighbouring lines can agree well while a slow drift
-        adds up over the flight; this is what shows it. Opposite flight headings
-        alternate in sign and cancel.
-        """
-        use = self.revisits
-        if np.count_nonzero(use) < _MIN_REVISITS:
-            return math.nan
-        gap = self.gap_s[use]
-        slope = _weighted_median(self.difference[use] / gap, gap)
-        return slope * self.duration_s
+    def reliable(self) -> bool:
+        """Whether the photos really show the same ground where they should."""
+        return self.match >= MIN_MATCH
 
     def photo_offsets(self) -> np.ndarray:
         """Per photo, how much brighter it is than its neighbours over shared ground."""
@@ -138,15 +131,21 @@ def compare_overlaps(photos: Sequence[Photo]) -> Overlaps | None:
                 matches.append(float(np.corrcoef(x, y)[0, 1]))
     if not first:
         return None
+    duration = (photos[-1].time - photos[0].time).total_seconds()
+    pairs = np.array(first), np.array(second)
+    gap, difference = np.array(gaps), np.array(differences)
+    slope, error = _drift_per_second(photos, *pairs, gap, difference)
     return Overlaps(
         n_photos=len(photos),
-        first=np.array(first),
-        second=np.array(second),
-        gap_s=np.array(gaps),
-        difference=np.array(differences),
+        first=pairs[0],
+        second=pairs[1],
+        gap_s=gap,
+        difference=difference,
         level=_median(np.array([p.median for p in photos])),
-        duration_s=(photos[-1].time - photos[0].time).total_seconds(),
+        duration_s=duration,
         match=_median(np.array(matches)),
+        drift=slope * duration,
+        drift_error=error * duration,
     )
 
 
@@ -209,7 +208,71 @@ def _median(values: np.ndarray) -> float:
     return float(np.median(values)) if values.size else math.nan
 
 
-def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
-    order = np.argsort(values)
-    cumulative = np.cumsum(weights[order])
-    return float(values[order][np.searchsorted(cumulative, cumulative[-1] / 2)])
+def _drift_per_second(
+    photos: Sequence[Photo],
+    first: np.ndarray,
+    second: np.ndarray,
+    gap: np.ndarray,
+    difference: np.ndarray,
+) -> tuple[float, float]:
+    """Slope of difference against time gap, and its standard error.
+
+    Three other things make neighbouring lines differ and can look like drift, so
+    they are fitted together with it:
+
+    - flight direction: the sun sensor leans with the drone, and lines alternate;
+    - a slope across the frame fixed to the ground, from the sun's angle. A survey
+      moves steadily one way, so this always has the same sign;
+    - a slope across the frame fixed to the camera, from uneven vignetting.
+    """
+    use = gap >= REVISIT_SECONDS
+    if np.count_nonzero(use) < _MIN_REVISITS:
+        return math.nan, math.nan
+    i, j, y = first[use], second[use], difference[use]
+    yaw = np.radians([p.yaw for p in photos])
+    c, s = np.cos(yaw), np.sin(yaw)
+    east = np.array([p.east for p in photos])
+    north = np.array([p.north for p in photos])
+    de, dn = east[j] - east[i], north[j] - north[i]
+    terms = np.column_stack([
+        gap[use],
+        c[j] - c[i],
+        s[j] - s[i],
+        de,
+        dn,
+        de * (c[i] + c[j]) - dn * (s[i] + s[j]),
+        de * (s[i] + s[j]) + dn * (c[i] + c[j]),
+    ])
+    scale = np.abs(terms).max(axis=0)
+    # A term that never varies (all lines one way, say) has nothing to explain.
+    terms = terms[:, scale > 1e-6] / scale[scale > 1e-6]
+
+    slope = _robust_fit(terms, y)[0] / scale[0]
+    # Pairs share photos and light, so whole stretches of the flight are left out
+    # in turn to see how much the answer depends on each (delete-group jackknife).
+    group = i * _JACKKNIFE_GROUPS // len(photos)
+    without = np.array([
+        _robust_fit(terms[group != g], y[group != g])[0] / scale[0]
+        for g in np.unique(group)
+        if np.count_nonzero(group != g) >= _MIN_REVISITS // 2
+    ])
+    n = without.size
+    if n < 3:
+        return math.nan, math.nan
+    error = math.sqrt((n - 1) / n * float(np.sum((without - without.mean()) ** 2)))
+    return float(slope), error
+
+
+def _robust_fit(terms: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Least squares that limits the pull of outliers (Huber weights)."""
+    weight = np.ones(y.size)
+    fit = np.zeros(terms.shape[1])
+    for _ in range(25):
+        root = np.sqrt(weight)
+        fit = np.linalg.lstsq(terms * root[:, None], y * root, rcond=1e-6)[0]
+        size = np.abs(y - terms @ fit)
+        limit = 1.345 * 1.4826 * float(np.median(size))
+        if limit <= 0:
+            break
+        weight = np.minimum(1.0, limit / np.maximum(size, 1e-12))
+    return np.asarray(fit)

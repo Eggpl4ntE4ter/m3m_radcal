@@ -553,11 +553,17 @@ mode and ρ. Each page has its finding at the top:
 | 5 Reflectance values | Histograms, pixels outside 0-1, plants vs. other ground | > 5% outside ("Problem" > 10%) |
 
 Pages 3 and 4 lay each photo out on flat ground at take-off height, using GPS
-position, height and gimbal yaw, and take the median difference over the ground two
-photos share (at least 25% of the frame). Drift is the least-absolute-deviations
-slope of difference against time gap, for pairs at least 60 s apart, times the length
-of the flight. The 0.02 limit is the project's tolerance for unchanged ground
-(docs/VALIDATION.md). Relative (dls-only) values are shown but not judged. Comparing
+position, height and heading (gimbal yaw + roll: straight down, DJI writes the same
+direction as roll 0 or as yaw turned by 180 with roll 180). They take the median
+difference over the ground two photos share (at least 25% of the frame). If the
+shared ground correlates below 0.5, the result is "Not checked".
+
+Drift is fitted to pairs at least 60 s apart (Huber regression of difference on time
+gap), together with flight direction and linear slopes across the frame, which
+otherwise look like drift. Its standard error is a delete-group jackknife over 10
+stretches of the flight. "Check" needs a drift above 0.02 and above twice that error.
+The 0.02 limit is the project's tolerance for unchanged ground (docs/VALIDATION.md).
+Relative (dls-only) values are shown but not judged. Comparing
 flights on different dates is outside this report.
 
 ### 5.10 `cli.py`

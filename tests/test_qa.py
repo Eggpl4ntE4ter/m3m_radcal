@@ -106,10 +106,43 @@ def test_darker_line_is_found_without_drift(make: Callable[..., Path]) -> None:
     assert abs(stats.overlaps["NIR"].drift) < 0.02
 
 
-def test_heading_stripes_do_not_count_as_drift(make: Callable[..., Path]) -> None:
-    stats = _stats(make(fault=lambda minute, line, band: 1 + 0.1 * (line % 2)))
+@pytest.mark.parametrize("drift", [0.0, 0.01])
+def test_other_effects_are_not_taken_for_drift(
+    make: Callable[..., Path], drift: float
+) -> None:
+    """Stripes and slopes across the frame, as on a real flight, with and without
+    a true drift. An odd number of lines leaves the directions unbalanced."""
+    stats = _stats(
+        make(
+            fault=lambda minute, line, band: (1 + 0.1 * (line % 2))
+            * (1 + drift * minute),
+            sun_slope=0.15, camera_slope=0.1, lines=7,
+        )
+    )
+    nir = stats.overlaps["NIR"]
+    truth = drift * (nir.duration_s / 60) * nir.level
+    assert nir.drift == pytest.approx(truth, abs=0.01)
+    expected = Level.CHECK if drift else Level.OK
+    assert _levels(stats)["Temporal consistency"] is expected
     assert _levels(stats)["Spatial consistency"] is Level.CHECK
-    assert abs(stats.overlaps["NIR"].drift) < 0.02
+
+
+def test_wrong_layout_is_not_judged(
+    steady: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a wrong heading numbers still come out, but they mean nothing."""
+    import dataclasses
+
+    from m3m_radcal import qa_consistency as qc
+
+    layout = qc._look_up
+    monkeypatch.setattr(
+        qc, "_look_up",
+        lambda p, g: layout(dataclasses.replace(p, yaw=p.yaw + 90), g),
+    )
+    levels = _levels(_stats(steady))
+    assert levels["Spatial consistency"] is Level.NOT_CHECKED
+    assert levels["Temporal consistency"] is Level.NOT_CHECKED
 
 
 def test_uint16_gives_the_same_numbers(
