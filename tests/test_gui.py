@@ -46,9 +46,39 @@ def test_old_saved_centre_does_not_override_the_new_default() -> None:
     ] is gui.VignetteCenter.PER_BAND
 
 
+def test_steps_say_what_is_missing(tmp_path: Path) -> None:
+    hybrid, _, sun_only = gui._MODES
+    flight, pre, post = (tmp_path / n for n in ("flight", "pre", "post"))
+    for folder in (flight, pre, post):
+        folder.mkdir()
+        (folder / "a.TIF").touch()
+    folders = str(flight), str(pre), str(post)
+
+    one, two, three = gui._step_heads("", "", "", hybrid)
+    assert "Choose the flight photos folder." in one
+    assert "To do" in two
+    assert "Finish step 1 and step 2 first." in three
+
+    one, two, three = gui._step_heads(*folders, hybrid)
+    assert "1 photos found." not in one
+    assert "1 photo found." in one
+    assert "2 of 2 panel photos still need an outline" in two
+    assert "Finish step 2 first." in three
+
+    for folder in (pre, post):
+        (folder / "a_roi.json").touch()
+    _, two, three = gui._step_heads(*folders, hybrid)
+    assert "Done" in two
+    assert "Ready" in three
+
+    _, two, three = gui._step_heads(str(flight), "", "", sun_only)
+    assert "Skip" in two
+    assert "Ready" in three
+
+
 def test_missing_folder_gives_plain_message() -> None:
     assert (
-        list(gui._run_check("", False, *_form("")))[-1]
+        list(gui._run_check("", next(iter(gui._FORMATS)), *_form("")))[-1]
         == "❌ Choose the flight photos folder."
     )
 
@@ -60,11 +90,37 @@ def test_calibration_end_to_end_with_quoted_path(
     raw = tmp_path / "flight"
     raw.mkdir()
     (raw / "a_MS_NIR.TIF").write_bytes(sample_nir_tiff.read_bytes())
-    last = list(gui._run_calibration("", True, False, *_form(f'"{raw}"')))[-1]
+    last = list(gui._run_calibration("", "Both", False, *_form(f'"{raw}"')))[-1]
     assert last.startswith("### Finished\n")
     assert (tmp_path / "flight_reflectance" / "a_MS_NIR_REFL.TIF").exists()
     assert (tmp_path / "flight_reflectance_webodm" / "a_MS_NIR_REFL.TIF").exists()
     assert settings.load_settings()["panel_values"] == list(_VALUES)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("label", "dtypes"),
+    [
+        ("UInt16, for WebODM", {"flight_reflectance_webodm": "uint16"}),
+        ("Float32, for analysis in other software", {"flight_reflectance": "float32"}),
+    ],
+)
+def test_only_the_chosen_format_is_written(
+    tmp_path: Path, sample_nir_tiff: Path, label: str, dtypes: dict[str, str]
+) -> None:
+    import rasterio
+
+    raw = tmp_path / "flight"
+    raw.mkdir()
+    (raw / "a_MS_NIR.TIF").write_bytes(sample_nir_tiff.read_bytes())
+    last = list(gui._run_calibration("", label, True, *_form(str(raw))))[-1]
+    written = {p.parent.name: p for p in tmp_path.glob("flight_*/*_REFL.TIF")}
+    assert written.keys() == dtypes.keys()
+    for folder, dtype in dtypes.items():
+        with rasterio.open(written[folder]) as src:
+            assert src.dtypes[0] == dtype
+        assert (tmp_path / folder / "qa_report.pdf").exists()
+    assert ("WebODM (UInt16)" in last) == ("uint16" in dtypes.values())
 
 
 @pytest.mark.integration
@@ -135,4 +191,43 @@ def test_quit_refuses_while_a_step_runs(monkeypatch: pytest.MonkeyPatch) -> None
     assert "has closed" in gui._quit_app()
     assert gui._quit.wait(5)
     # Nothing new may start once the app is closing.
-    assert list(gui._run_calibration("", False, False, *_form(""))) == [gui._BUSY]
+    assert list(gui._run_calibration("", "Both", False, *_form(""))) == [gui._BUSY]
+
+
+def test_closing_the_window_asks_only_while_a_step_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gui, "_running", threading.Lock())
+    monkeypatch.setattr(gui, "_quit", threading.Event())
+    monkeypatch.setattr(gui, "_cancel", threading.Event())
+    with gui._running:
+        assert not gui._may_close(lambda _text: False)
+        assert not gui._cancel.is_set()
+        assert not gui._may_close(lambda _text: True)
+        assert gui._cancel.is_set()
+        assert not gui._quit.wait(0.3)
+    assert gui._quit.wait(5)
+
+
+def test_idle_window_closes_without_asking(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gui, "_running", threading.Lock())
+    assert gui._may_close(lambda _text: pytest.fail("asked"))
+    # Nothing new may start once the app is closing.
+    assert list(gui._run_export("")) == [gui._BUSY]
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_browser_opens_only_if_the_window_does_not(
+    monkeypatch: pytest.MonkeyPatch, shown: bool
+) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr(gui, "_quit", threading.Event())
+    monkeypatch.setattr(gui, "show_window", lambda *_args: shown)
+
+    def open_page(url: str) -> None:
+        opened.append(url)
+        gui._quit.set()
+
+    monkeypatch.setattr(gui.webbrowser, "open", open_page)
+    gui.launch()
+    assert len(opened) == (0 if shown else 1)

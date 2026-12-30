@@ -51,7 +51,7 @@ class CalibrationResult:
 
 def calibrate_image(
     raw_image_path: Path,
-    output_path: Path,
+    output_path: Path | None,
     mode: CalibrationMode,
     panel_certificate: PanelCertificate | None = None,
     panel_pre: PanelCapture | None = None,
@@ -72,8 +72,12 @@ def calibrate_image(
 
     Batch callers can pass metadata (already read) and rho_endpoints
     (from rho_endpoints(), computed once per band) to avoid repeating that work
-    for every image, and uint16_path to also write a WebODM copy.
+    for every image, and uint16_path to write a UInt16 version for
+    WebODM. output_path=None then skips the Float32 one.
     """
+    written = output_path or uint16_path
+    if written is None:
+        raise CalibrationError("No output file was given.")
     _validate_args(mode, panel_certificate, panel_pre, panel_post)
 
     metadata = metadata or apply_vignette_center(read_metadata(raw_image_path))
@@ -145,7 +149,7 @@ def calibrate_image(
     logger.info(
         "%s -> %s | mode=%s rho=%.4f mean_refl=%.4f",
         raw_image_path.name,
-        output_path.name,
+        written.name,
         mode.value,
         rho,
         mean_r,
@@ -153,7 +157,7 @@ def calibrate_image(
 
     return CalibrationResult(
         input_path=raw_image_path,
-        output_path=output_path,
+        output_path=written,
         band=metadata.band_name,
         capture_time=metadata.utc_at_exposure,
         mode=mode,

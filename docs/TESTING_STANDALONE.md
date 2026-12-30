@@ -10,19 +10,26 @@ Run through this checklist before uploading a release build.
 - [ ] `dist\M3M_RadCal.exe` exists and is < 400 MB
 - [ ] Double-click `dist\M3M_RadCal.exe` — GUI opens within 30 s
 - [ ] No console window appears
-- [ ] Browser tab title shows "M3M RadCal" and the page heading "Mavic 3M calibration"
+- [ ] The app opens in its own window, not the browser. The window title shows "M3M RadCal" and the page heading "Mavic 3M calibration"
 - [ ] "Browse" buttons open native folder-picker dialogs
-- [ ] Load a flight folder — image count and band list populate
-- [ ] Outline panel photos: photos with a visible marker are outlined without a window
-- [ ] Outline panel photos with "Draw by hand" ticked: a window opens **in front of the browser** for the first photo; click corners, close the shape, press **Enter**; later bands open with the outline in place; `_roi.json` files appear beside the photos
+- [ ] Choose a flight folder: step 1 turns green and shows the number of photos
+- [ ] Choose both panel folders: step 2 says how many photos still need an outline
+- [ ] Outline the panel: photos with a visible marker are outlined without a window
+- [ ] Outline the panel with "Draw by hand" ticked: a window opens **in front of the app window** for the first photo; click corners, close the shape, press **Enter**; later bands open with the outline in place; `_roi.json` files appear beside the photos
+- [ ] In the app window, the drawing window has the keyboard: for a later band, Enter accepts the outline without clicking first
 - [ ] Check flight: swapping the two panel folders is reported as an error
-- [ ] Calibrate: progress counts up **in the same window** (a second app window must not open); `_REFL.TIF` files appear in both output folders
+- [ ] Calibrate: progress counts up **in the same window** (a second app window must not open); `_REFL.TIF` files appear in the folder for the chosen format (both folders with "Both")
+- [ ] Maximise the window: the three steps sit side by side and fill it. At the starting size they are stacked and fill the width
 - [ ] Stop: ends the run within a few seconds
 - [ ] Close and reopen: folders and panel values are remembered
 - [ ] Convert older results: a calibrated folder gets a `_webodm` copy
 - [ ] Generate QA Report: PDF is created in the calibrated output directory with reflectance histograms and panel correction summary
-- [ ] Quit M3M RadCal during a calibration: it refuses and the calibration carries on
-- [ ] Quit M3M RadCal when idle: `M3M_RadCal.exe` disappears from Task Manager within a few seconds (closing only the browser tab leaves it running)
+- [ ] Quit during a calibration: it refuses and the calibration carries on
+- [ ] Quit when idle: `M3M_RadCal.exe` disappears from Task Manager within a few seconds 
+- [ ] Close the window when idle: the app closes and `M3M_RadCal.exe` disappears from Task Manager
+- [ ] Close the window during a calibration: it asks first. Cancel keeps the run going; OK stops it and closes the app once the photos in progress are finished
+- [ ] Copy a result folder path from the window with Ctrl+C
+- [ ] On a computer without WebView2 (or with `pywebview` left out of the build): the app opens in the browser instead
 
 ### Clean Windows machine (no Python installed)
 

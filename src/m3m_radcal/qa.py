@@ -29,12 +29,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
-import rasterio
 from fpdf import FPDF, XPos, YPos
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from m3m_radcal.calibration import CalibrationMode, CalibrationResult
+from m3m_radcal.io_geotiff import NODATA, read_reflectance
 from m3m_radcal.metadata import read_metadata_batch_lenient
 from m3m_radcal.panel import PanelCapture, PanelCertificate, _mad_filter, _polygon_mask
 
@@ -158,11 +158,8 @@ def _compute_band_histograms(
         pixel_chunks: list[np.ndarray] = []
         for p in paths:
             try:
-                with rasterio.open(p) as src:
-                    data = src.read(1).astype(np.float32)
-                    nd = src.nodata
-                mask = (data != nd) if nd is not None else np.ones(data.shape, bool)
-                valid = data[mask].ravel()
+                data = read_reflectance(p)
+                valid = data[data != NODATA].ravel()
                 if valid.size > 0:
                     pixel_chunks.append(valid)
             except Exception:
@@ -223,15 +220,12 @@ def _compute_veg_soil_stats(
         if not red_p.exists():
             continue
         try:
-            with rasterio.open(nir_p) as src:
-                nir = src.read(1).astype(np.float32)
-                nd = src.nodata or -9999.0
-            with rasterio.open(red_p) as src:
-                red = src.read(1).astype(np.float32)
+            nir = read_reflectance(nir_p)
+            red = read_reflectance(red_p)
         except Exception:
             continue
 
-        valid = (nir != nd) & (red != nd) & (nir > 0) & (red > 0)
+        valid = (nir != NODATA) & (red != NODATA) & (nir > 0) & (red > 0)
         denom = np.where(valid, nir + red, 1.0)
         ndvi  = np.where(valid, (nir - red) / denom, -999.0)
         veg_mask  = valid & (ndvi >  ndvi_threshold)
@@ -243,8 +237,7 @@ def _compute_veg_soil_stats(
             if not bp.exists():
                 continue
             try:
-                with rasterio.open(bp) as src:
-                    data = src.read(1).astype(np.float32)
+                data = read_reflectance(bp)
             except Exception:
                 continue
             # Subsample every other pixel to limit memory
@@ -369,10 +362,8 @@ def _read_calibrated_panel_mean(
         if not path.exists():
             continue
         try:
-            with rasterio.open(path) as src:
-                data = src.read(1).astype(np.float32)
-                nd = src.nodata
-            valid = (data != nd) if nd is not None else np.ones(data.shape, dtype=bool)
+            data = read_reflectance(path)
+            valid = data != NODATA
             roi = _polygon_mask(data.shape, capture.roi_polygon)
             pixels = data[valid & roi]
             if pixels.size == 0:

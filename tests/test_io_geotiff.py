@@ -9,7 +9,12 @@ import rasterio
 from rasterio.crs import CRS
 from rasterio.transform import from_bounds
 
-from m3m_radcal.io_geotiff import NODATA, read_raw_image, write_calibrated_image
+from m3m_radcal.io_geotiff import (
+    NODATA,
+    read_raw_image,
+    read_reflectance,
+    write_calibrated_image,
+)
 from m3m_radcal.metadata import M3MImageMetadata, _parse_raw
 from tests.conftest import SAMPLE_EXIFTOOL_DICT
 
@@ -193,6 +198,16 @@ class TestWriteCalibratedImage:
 
 
 @pytest.mark.integration
+def test_read_reflectance_agrees_for_both_formats(tmp_path: Path) -> None:
+    source = tmp_path / "raw.TIF"
+    image = np.array([[0.1, 0.45], [0.9, NODATA]], dtype=np.float32)
+    _write_tiff(source, (2, 2))
+    float_path, uint_path = tmp_path / "f.TIF", tmp_path / "u.TIF"
+    write_calibrated_image(float_path, image, _make_metadata(source), {}, uint_path)
+    np.testing.assert_array_equal(read_reflectance(float_path), image)
+    np.testing.assert_allclose(read_reflectance(uint_path), image, atol=1 / 65535)
+
+
 class TestIoIntegration:
     def test_read_sample_tiff_dtype_and_shape(self, sample_nir_tiff: Path) -> None:
         result = read_raw_image(sample_nir_tiff)

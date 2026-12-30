@@ -84,17 +84,19 @@ every extracted file in real-time. Add an exclusion for `%TEMP%\_MEI*`.
 
 ## Quick start workflow
 
-Once the application is open in your browser:
+The application opens in its own window, or in your browser if Microsoft Edge WebView2 is not installed:
 
-1. **Select calibration mode** — Hybrid (default) uses both the panel and the DLS2 sensor; recommended for most flights.
+Each numbered step shows whether it is done and what it still needs.
 
-2. **Enter your panel folders** — paste the path to the folder containing your pre-flight panel images, and the folder containing your post-flight panel images. Each folder should have four `.TIF` files (one per band: G, R, RE, NIR).
+1. **Flight photos**: choose the flight folder. "Panel + sun sensor" is recommended for most flights.
 
-3. **Outline the panel**: click "Outline panel photos". The panel is found by its printed marker. If a window opens instead, click each corner of the panel's calibrated surface, then the first corner again, then press Enter. Each other band opens with that outline already placed; press Enter if it fits. Saved outlines are reused.
+2. **Reflectance panel**: choose the folder with the panel photos from before the flight and the one from after it. Each should have four `.TIF` files (one per band: G, R, RE, NIR).
+
+3. **Outline the panel**: click "Outline the panel", in the same step. The panel is found by its printed marker. If a window opens instead, click each corner of the panel's calibrated surface, then the first corner again, then press Enter. Each other band opens with that outline already placed; press Enter if it fits. Saved outlines are reused.
 
 4. **Check flight**: fix anything marked with a red cross.
 
-5. **Calibrate**: keep "Make copies for WebODM on Windows" ticked for a native Windows WebODM installation. The upload folder is shown when it finishes.
+5. **Calibrate**: under "Save photos as", choose "UInt16, for WebODM" (WebODM in Docker also reads Float32), "Float32, for analysis in other software", or "Both". The upload folder is shown when it finishes.
 
 6. **Quality report** — written automatically when "Write a quality report" is ticked. The PDF is saved in your output folder containing:
    - Reflectance histograms per band
