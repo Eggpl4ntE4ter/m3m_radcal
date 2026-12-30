@@ -50,6 +50,7 @@ class Overlaps:
     match: float  # median correlation of the two photos over the shared ground
     drift: float  # change of unchanged ground over the whole flight, NaN if unknown
     drift_error: float  # standard error of drift
+    adjusted: np.ndarray  # revisit differences without direction and angle effects
 
     @property
     def typical(self) -> float:
@@ -134,7 +135,7 @@ def compare_overlaps(photos: Sequence[Photo]) -> Overlaps | None:
     duration = (photos[-1].time - photos[0].time).total_seconds()
     pairs = np.array(first), np.array(second)
     gap, difference = np.array(gaps), np.array(differences)
-    slope, error = _drift_per_second(photos, *pairs, gap, difference)
+    slope, error, adjusted = _drift_per_second(photos, *pairs, gap, difference)
     return Overlaps(
         n_photos=len(photos),
         first=pairs[0],
@@ -146,6 +147,7 @@ def compare_overlaps(photos: Sequence[Photo]) -> Overlaps | None:
         match=_median(np.array(matches)),
         drift=slope * duration,
         drift_error=error * duration,
+        adjusted=adjusted,
     )
 
 
@@ -214,8 +216,9 @@ def _drift_per_second(
     second: np.ndarray,
     gap: np.ndarray,
     difference: np.ndarray,
-) -> tuple[float, float]:
-    """Slope of difference against time gap, and its standard error.
+) -> tuple[float, float, np.ndarray]:
+    """Slope of difference against time gap, its standard error, and the differences
+    of the revisits with everything but the time effect taken out.
 
     Three other things make neighbouring lines differ and can look like drift, so
     they are fitted together with it:
@@ -227,7 +230,7 @@ def _drift_per_second(
     """
     use = gap >= REVISIT_SECONDS
     if np.count_nonzero(use) < _MIN_REVISITS:
-        return math.nan, math.nan
+        return math.nan, math.nan, difference[use]
     i, j, y = first[use], second[use], difference[use]
     yaw = np.radians([p.yaw for p in photos])
     c, s = np.cos(yaw), np.sin(yaw)
@@ -247,7 +250,9 @@ def _drift_per_second(
     # A term that never varies (all lines one way, say) has nothing to explain.
     terms = terms[:, scale > 1e-6] / scale[scale > 1e-6]
 
-    slope = _robust_fit(terms, y)[0] / scale[0]
+    fit = _robust_fit(terms, y)
+    slope = fit[0] / scale[0]
+    adjusted = y - terms[:, 1:] @ fit[1:]
     # Pairs share photos and light, so whole stretches of the flight are left out
     # in turn to see how much the answer depends on each (delete-group jackknife).
     group = i * _JACKKNIFE_GROUPS // len(photos)
@@ -258,9 +263,9 @@ def _drift_per_second(
     ])
     n = without.size
     if n < 3:
-        return math.nan, math.nan
+        return math.nan, math.nan, y
     error = math.sqrt((n - 1) / n * float(np.sum((without - without.mean()) ** 2)))
-    return float(slope), error
+    return float(slope), error, adjusted
 
 
 def _robust_fit(terms: np.ndarray, y: np.ndarray) -> np.ndarray:

@@ -122,6 +122,10 @@ def test_other_effects_are_not_taken_for_drift(
     nir = stats.overlaps["NIR"]
     truth = drift * (nir.duration_s / 60) * nir.level
     assert nir.drift == pytest.approx(truth, abs=0.01)
+    # The chart must tell the same story as the number beside it.
+    gap = nir.gap_s[nir.revisits]
+    drawn = np.polyfit(gap, nir.adjusted, 1)[0] * nir.duration_s
+    assert drawn == pytest.approx(nir.drift, abs=0.01)
     expected = Level.CHECK if drift else Level.OK
     assert _levels(stats)["Temporal consistency"] is expected
     assert _levels(stats)["Spatial consistency"] is Level.CHECK

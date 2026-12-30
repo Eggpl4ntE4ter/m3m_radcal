@@ -1008,8 +1008,9 @@ def _page_temporal(pdf: _PDF, stats: QAStats, finding: Finding) -> None:
         pdf.text_block(
             "Each dot compares two photos of the same ground from different flight "
             f"lines. {note}The line is the middle value; if it moves steadily away "
-            "from zero, the result may have drifted. The drift in the table also "
-            "allows for flight direction and viewing angle.",
+            "from zero, the result drifted. A steady change from line to line is taken "
+            "as an effect of viewing angle or flight direction and is left out here "
+            "and in the drift. The first column of the table still includes it.",
             size=8.5,
             colour=_MUTED,
         )
@@ -1080,7 +1081,7 @@ def _draw_revisits(stats: QAStats, overlaps: dict[str, Overlaps]) -> Figure:
     rng = np.random.default_rng(0)
     for ax, (band, o) in zip(axes[0], overlaps.items(), strict=True):
         use = o.revisits
-        gap, diff = o.gap_s[use] / 60.0, o.difference[use]
+        gap, diff = o.gap_s[use] / 60.0, o.adjusted
         limit = _map_limit(stats, o)
         if stats.absolute:
             ax.axhspan(-TOLERANCE, TOLERANCE, color="#e9eef2", linewidth=0, zorder=0)
