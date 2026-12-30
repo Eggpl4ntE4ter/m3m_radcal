@@ -376,7 +376,7 @@ def _run_calibration(
         report_dir = float_dir or uint_dir
         if report and results and report_dir is not None:
             yield "\n\n".join([*lines, "Writing the quality report…"])
-            lines.append(_write_report(report_dir, flight, results))
+            lines.append(_write_report(report_dir, flight, results, len(failures)))
         yield "\n\n".join([*lines, *failures[:10], notes])
     except Exception as exc:
         log.exception("Calibration stopped")
@@ -397,7 +397,9 @@ def _minutes(seconds: float) -> str:
     return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min"
 
 
-def _write_report(out: Path, flight: Flight, results: list[CalibrationResult]) -> str:
+def _write_report(
+    out: Path, flight: Flight, results: list[CalibrationResult], n_failed: int
+) -> str:
     path = out / "qa_report.pdf"
     try:
         from m3m_radcal.qa import generate_qa_report
@@ -410,6 +412,7 @@ def _write_report(out: Path, flight: Flight, results: list[CalibrationResult]) -
             pre_captures=flight.pre.captures,
             post_captures=flight.post.captures,
             mode=flight.mode,
+            n_failed=n_failed,
         )
     except Exception as exc:
         log.exception("QA report failed")

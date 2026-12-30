@@ -23,7 +23,7 @@ Run through this checklist before uploading a release build.
 - [ ] Stop: ends the run within a few seconds
 - [ ] Close and reopen: folders and panel values are remembered
 - [ ] Convert older results: a calibrated folder gets a `_webodm` copy
-- [ ] Generate QA Report: PDF is created in the calibrated output directory with reflectance histograms and panel correction summary
+- [ ] Generate QA Report: PDF is created in the calibrated output directory. It has 5 pages (summary, panel, spatial consistency, temporal consistency, reflectance values) and none is empty for a full flight
 - [ ] Quit during a calibration: it refuses and the calibration carries on
 - [ ] Quit when idle: `M3M_RadCal.exe` disappears from Task Manager within a few seconds 
 - [ ] Close the window when idle: the app closes and `M3M_RadCal.exe` disappears from Task Manager
@@ -43,7 +43,7 @@ Test on a second PC or a Windows VM with no Python, no exiftool, no GDAL.
   - NIR: 0.10 – 0.70 (varies with vegetation density; dense canopy ~0.5, sparse/mixed ~0.15–0.30)
   - Red: 0.03 – 0.15 for vegetated areas
   - Bare soil: 0.10 – 0.35 across all bands
-  - Check the QA report Page 4 before/after chart: DLS2-only values should cluster near zero; panel-corrected should spread across the full reflectance range
+  - Check the QA report's page 5: the band means and the plant values should fall in these ranges
 
 ### Installer (if built)
 
