@@ -132,6 +132,8 @@ footer {{ display: none !important; }}
 
 .folder-row {{ align-items: flex-end; }}
 .folder-row button {{ height: 42px; flex: 0 0 100px; min-width: 100px; }}
+/* A long path scrolls sideways instead of showing part of a second line. */
+.folder-row textarea, .folder-row input {{ white-space: nowrap; }}
 .choices .wrap {{ flex-direction: column; align-items: flex-start; }}
 .progress {{
     height: 10px; border-radius: 5px; overflow: hidden; background: {_LINE};

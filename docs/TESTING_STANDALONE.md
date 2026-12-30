@@ -19,7 +19,7 @@ Run through this checklist before uploading a release build.
 - [ ] In the app window, the drawing window has the keyboard: for a later band, Enter accepts the outline without clicking first
 - [ ] Check flight: swapping the two panel folders is reported as an error
 - [ ] Calibrate: progress counts up **in the same window** (a second app window must not open); `_REFL.TIF` files appear in the folder for the chosen format (both folders with "Both")
-- [ ] Maximise the window: the three steps sit side by side and fill it. At the starting size they are stacked and fill the width
+- [ ] Maximise the window: the three steps sit side by side and fill it. On a screen wider than 1920 px there must be no empty bands at the sides. At the starting size they are stacked and fill the width
 - [ ] Stop: ends the run within a few seconds
 - [ ] Close and reopen: folders and panel values are remembered
 - [ ] Convert older results: a calibrated folder gets a `_webodm` copy

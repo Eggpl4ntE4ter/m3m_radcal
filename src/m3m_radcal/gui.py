@@ -612,7 +612,7 @@ def _run_buttons(*, running: bool) -> list[Any]:
 
 def build_ui() -> gr.Blocks:
     demo: gr.Blocks
-    with gr.Blocks(title="M3M RadCal") as demo:
+    with gr.Blocks(title="M3M RadCal", fill_width=True) as demo:
         with gr.Row(elem_id="app-header"):
             gr.HTML(
                 "<h1>Mavic 3M calibration</h1>"
