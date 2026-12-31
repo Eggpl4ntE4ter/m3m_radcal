@@ -161,6 +161,9 @@ m3m_radcal/
 ├── docs/
 │   ├── SPEC.md                         # this document
 │   ├── VALIDATION.md                   # validation procedure and results
+│   ├── NEXT_STEPS.md                   # open work
+│   ├── GIT_WORKFLOW.md                 # git cheat sheet
+│   ├── images/                         # screenshot used by the README
 │   ├── INSTALLATION_STANDALONE.md      # end-user install guide (standalone exe)
 │   ├── RELEASE_PROCESS.md              # step-by-step GitHub release process
 │   └── TESTING_STANDALONE.md           # pre-distribution test checklist
@@ -186,19 +189,19 @@ m3m_radcal/
 │   ├── qa.py                           # quality report: judging and PDF (§5.9)
 │   ├── qa_photos.py                    # quality report: reads the calibrated files
 │   ├── qa_consistency.py               # quality report: compares overlapping photos
+│   ├── _roi_worker.py                  # panel drawing window (own process)
 │   ├── gui.py                          # Gradio desktop GUI (launched by `m3m-radcal gui`)
 │   ├── gui_theme.py                    # GUI colours and styling
 │   ├── desktop.py                      # shows the GUI in its own window (Windows)
 │   └── cli.py                          # Typer-based CLI entry point
 ├── tests/
 │   ├── conftest.py                     # fixtures including paths to sample data
-│   ├── test_metadata.py
-│   ├── test_vignette.py
-│   ├── test_exposure.py
-│   ├── test_irradiance.py
-│   ├── test_panel.py
-│   ├── test_calibration.py
+│   ├── simulated_flight.py             # synthetic flight for the QA tests
+│   ├── test_*.py                       # one per module
 │   └── data/                           # small sample images for unit tests
+├── scripts/visualize_panel_roi.py      # draws the detected panel outline on a photo
+├── _main.py                            # entry point of the standalone exe
+├── create_icon.py, icon.ico            # app icon and the script that draws it
 ├── build_exe.bat                       # one-command Windows standalone exe builder
 ├── installer.iss                       # Inno Setup 6 installer script
 └── m3m_radcal.spec                     # PyInstaller spec file
@@ -283,7 +286,7 @@ def read_metadata(path: Path) -> M3MImageMetadata:
 
 **Implementation notes:**
 - Use `pyexiftool` (wraps the `exiftool` perl binary). It's the only Python lib that reliably parses DJI's XMP namespaces.
-- Add a `requirements-dev.txt` step to install `exiftool` if not present (system package on Linux/Mac, bundled binary on Windows).
+- `exiftool` is a system package on Linux/Mac; the standalone exe bundles it.
 - Cache parsed metadata to avoid spawning exiftool processes for every image — for a 1000-image flight this matters a lot. Use `pyexiftool.ExifToolHelper` in batch mode.
 
 **Tests:**
@@ -580,11 +583,18 @@ Usage:
     [--bands G,R,RE,NIR]
     [--workers N]
     [--qa-report PATH]
+    [--uint16-dir DIR]            # also write UInt16 WebODM copies
+    [--vignette-center {per-band,optical,camera}]
     [--dry-run]
     [--verbose / -v]
 
+  m3m-radcal compare-vignette <input_dir>
+    [--max-images N]
+    # shows which vignetting centre suits this camera; see §10 item 6
+
   m3m-radcal extract-panel-roi <panel_image>
     [--save-roi PATH]
+    [--draw]                      # draw by hand, replacing a saved outline
     [--verbose / -v]
 
   m3m-radcal inspect <image_path>
@@ -610,6 +620,7 @@ Usage:
     [--panel-post DIR]
     [--mode {panel-only,dls-only,hybrid}]
     [--sample-every N]            # every N-th capture for the distributions (default 5)
+    [--vignette-center {per-band,optical,camera}]
     [--verbose / -v]
     # generates a multi-page PDF QA report; see §5.9 for report contents
 
@@ -672,7 +683,7 @@ def export_uint16_batch(
 
 **Gradio desktop GUI — a point-and-click wrapper around the CLI.**
 
-Launched via `m3m-radcal gui` or by double-clicking the standalone `.exe`. Exposes the `calibrate`, `export-uint16`, and `qa` workflows as tabbed Gradio interfaces. All processing is delegated to the same Python functions used by the CLI — the GUI adds no calibration logic of its own.
+Launched via `m3m-radcal gui` or by double-clicking the standalone `.exe`. Two tabs: "Calibrate a flight" (with the WebODM copies and quality report) and "Convert older results" (UInt16 copies of an earlier folder). All processing is delegated to the same Python functions used by the CLI — the GUI adds no calibration logic of its own.
 
 The calibrate tab is three numbered steps (flight photos, reflectance panel, calibrate). Each holds its own inputs and buttons, and its heading says what is still missing. The steps fill the window: stacked when it is narrow, side by side from 1250 px. Colours are InnoTech Alberta's, from the Alberta Innovates Brand Guidelines (January 2020), pp. 26 and 29; see `gui_theme.py`.
 
@@ -767,7 +778,7 @@ This makes it impossible to accidentally overwrite originals and trivially clear
 
 ## 8. End-user workflow
 
-This is what Theodore will actually do, day to day. Document this in `docs/workflow.md`:
+This is what Theodore will actually do, day to day. The README describes the same steps in the app:
 
 1. **Once per panel:** edit `sentera_panel.yaml` with your panel's certificate values. Save in your project directory.
 2. **Each flight, on the field:**
@@ -815,7 +826,7 @@ Each module gets unit tests with synthetic inputs where possible (e.g. test expo
 ### 9.3 Cross-validation against external tools
 This is the gold standard: run the same flight through DJI Terra OR Pix4D OR ODM with their built-in radiometric calibration, and compare per-pixel reflectance against this tool's output. Document expected differences (Pix4D and DJI Terra both apply panel correction, so should match closely; ODM's relative-only mode will be off by ρ).
 
-This validation is a **manual, periodic step**, not an automated test. Document the procedure in `docs/validation.md`.
+This validation is a **manual, periodic step**, not an automated test. `docs/VALIDATION.md` holds the validation done so far.
 
 ### 9.4 Visual sanity checks
 - Open the calibrated TIFF in QGIS, set min/max stretch to 0.0–1.0.
@@ -919,7 +930,7 @@ After each module is done, commit to git. After steps 5 and 8, run a manual visu
 
 ## 13. Out of scope for v1
 
-These are deliberately not in v1, to keep scope contained. Add to a `FUTURE.md` for later:
+These are deliberately not in v1, to keep scope contained. Later ideas are in `docs/NEXT_STEPS.md`:
 
 - Lens distortion correction (DJI's `DewarpData` and `DewarpHMatrix`) — WebODM handles this.
 - Band alignment (DJI's `CalibratedHMatrix`) — WebODM handles this.
@@ -981,10 +992,6 @@ Key decisions made during v1 implementation that diverged from or refined the or
 
 ---
 
-End of spec.
-
----
-
 ## 16. Deployment Notes
 
 Lessons learned during the first real-data validation (2025-08-01 Pulses flight,
@@ -1018,7 +1025,7 @@ Rename bands in QGIS after loading (Layer Properties → Symbology → Band labe
 or use `m3m-radcal fix-band-order` to split the orthomosaic into named
 single-band GeoTIFFs.
 
-The updated `sort_for_odmt.bat` uses anchored glob patterns (`*_MS_NIR_REFL.TIF`
+`sort_for_odmt.bat` (kept with the flight data, not in this repository) uses anchored glob patterns (`*_MS_NIR_REFL.TIF`
 etc.) and includes a post-sort verification step that warns if Green files end
 up in `2_NIR_RE_R/` before you upload.
 
@@ -1039,8 +1046,8 @@ mapping, then writes one single-band GeoTIFF per band named
 WebODM reads GPS from the EXIF GPS IFD (tag 0x8825), not from XMP
 `drone-dji:GpsLatitude`. Rasterio does not copy EXIF IFDs when writing new
 TIFFs. Both `write_calibrated_image` (io_geotiff.py) and `export_one_uint16`
-(export.py) call exiftool after each write to transfer the GPS IFD from the
-source file. If exiftool is unavailable at runtime, a warning is logged and
+(export.py) copy the EXIF from the source file after each write (`exif.py`), using
+exiftool only for unfamiliar TIFF layouts. If both fail, a warning is logged and
 WebODM will fall back to bag-of-words feature matching with no geolocation.
 
 ### Validation reference

@@ -51,8 +51,7 @@ Float32 directly and does not require this step.
 ### EXIF GPS loss (fixed)
 Early versions of the pipeline stripped the EXIF GPS IFD when writing output
 TIFFs, causing WebODM to fall back to bag-of-words feature matching with no
-geolocation. Fixed in io_geotiff.py and export.py (exiftool copy of GPS tags
-after each rasterio write).
+geolocation. Fixed in io_geotiff.py and export.py, which copy the EXIF after each write (`exif.py`).
 
 ## Recommendation
 

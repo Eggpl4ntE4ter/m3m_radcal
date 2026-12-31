@@ -270,29 +270,10 @@ def read_metadata(path: Path) -> M3MImageMetadata:
     return _parse_raw(results[0], path)
 
 
-def read_metadata_batch(paths: Sequence[Path]) -> list[M3MImageMetadata]:
-    """Parse metadata from multiple TIFFs in a single exiftool invocation.
-
-    Significantly faster than calling read_metadata() in a loop for large flights.
-    """
-    path_list = list(paths)
-    if not path_list:
-        return []
-
-    missing = [p for p in path_list if not p.exists()]
-    if missing:
-        raise FileNotFoundError(missing[0])
-
-    with exiftool.ExifToolHelper() as et:
-        results = et.get_metadata([str(p) for p in path_list], params=["-G1"])
-
-    return [_parse_raw(d, p) for d, p in zip(results, path_list, strict=True)]
-
-
 def read_metadata_batch_lenient(
     paths: Sequence[Path],
 ) -> tuple[list[M3MImageMetadata], list[tuple[Path, str]]]:
-    """Like read_metadata_batch, but one unreadable file does not fail the flight.
+    """Parse many TIFFs in one exiftool run; an unreadable file does not fail the rest.
 
     Returns (metadata for good files, [(path, reason) for the rest]).
     """

@@ -1,7 +1,5 @@
 # m3m_radcal
 
-**Status**: Active development | Tests: 249/249 passing
-
 Converts raw DJI Mavic 3M multispectral TIFFs into surface reflectance GeoTIFFs ready for WebODM/OpenDroneMap orthomosaic processing.
 
 Calibration uses DJI's documented per-image math (vignetting correction, dark current subtraction, exposure normalization, irradiance scaling) plus a Sentera Calibrated Reflectance Panel for absolute reflectance scaling.
@@ -16,7 +14,7 @@ See [docs/SPEC.md](docs/SPEC.md) for the full specification.
 2. **Corrects** sensor artifacts (vignetting, dark current, exposure variation)
 3. **Scales** to absolute surface reflectance using a calibrated panel
 4. **Outputs** calibrated reflectance GeoTIFFs ready for orthomosaic generation
-5. **Reports** a QA PDF with reflectance distributions, panel correction quality, and vegetation/soil spectral profiles
+5. **Reports** a quality PDF: panel change, whether overlapping photos agree, drift during the flight, and reflectance values
 
 Typical use: field trial imagery → m3m_radcal → WebODM → georeferenced reflectance maps → NDVI/vegetation indices
 
@@ -39,8 +37,8 @@ cd m3m_radcal
 python -m venv venv
 venv\Scripts\Activate.ps1   # Windows
 # source venv/bin/activate  # macOS/Linux
-pip install -e .
-python -m pytest            # verify installation
+pip install -e ".[dev,aruco]"   # aruco: finds the panel automatically
+python -m pytest                 # verify installation
 ```
 
 ---
@@ -57,6 +55,8 @@ m3m-radcal gui
 
 On Windows the app opens in its own window. Elsewhere, or if Microsoft Edge
 WebView2 is not installed, it opens in the browser at `http://127.0.0.1:7860`.
+
+![The app: flight photos, reflectance panel, calibrate](docs/images/gui-start.png)
 
 **Workflow inside the GUI:**
 
@@ -172,7 +172,7 @@ Test it: `dist\M3M_RadCal.exe`
 
 For full build/test/release details see:
 - `docs/TESTING_STANDALONE.md` — what to verify before distributing
-- `docs/RELEASE_PROCESS.md` — step-by-step GitHub release process
+- `docs/RELEASE_PROCESS.md` — step-by-step GitHub release process (no release has been published yet)
 - `docs/INSTALLATION_STANDALONE.md` — end-user installation guide
 
 ---
