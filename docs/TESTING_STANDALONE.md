@@ -14,16 +14,17 @@ Run through this checklist before uploading a release build.
 - [ ] "Browse" buttons open native folder-picker dialogs
 - [ ] Choose a flight folder: step 1 turns green and shows the number of photos
 - [ ] Choose both panel folders: step 2 says how many photos still need an outline
+- [ ] A folder path too long for its box is shown in full on two or more lines, without scrollbars
 - [ ] Outline the panel: photos with a visible marker are outlined without a window
 - [ ] Outline the panel with "Draw by hand" ticked: a window opens **in front of the app window** for the first photo; click corners, close the shape, press **Enter**; later bands open with the outline in place; `_roi.json` files appear beside the photos
 - [ ] In the app window, the drawing window has the keyboard: for a later band, Enter accepts the outline without clicking first
 - [ ] Check flight: swapping the two panel folders is reported as an error
 - [ ] Calibrate: progress counts up **in the same window** (a second app window must not open); `_REFL.TIF` files appear in the folder for the chosen format (both folders with "Both")
-- [ ] Maximise the window: the three steps sit side by side and fill it. At the starting size they are stacked and fill the width
+- [ ] Maximise the window: the three steps sit side by side and fill it. On a screen wider than 1920 px there must be no empty bands at the sides. At the starting size they are stacked and fill the width
 - [ ] Stop: ends the run within a few seconds
 - [ ] Close and reopen: folders and panel values are remembered
 - [ ] Convert older results: a calibrated folder gets a `_webodm` copy
-- [ ] Generate QA Report: PDF is created in the calibrated output directory with reflectance histograms and panel correction summary
+- [ ] Generate QA Report: PDF is created in the calibrated output directory. It has 5 pages (summary, panel, spatial consistency, temporal consistency, reflectance values) and none is empty for a full flight
 - [ ] Quit during a calibration: it refuses and the calibration carries on
 - [ ] Quit when idle: `M3M_RadCal.exe` disappears from Task Manager within a few seconds 
 - [ ] Close the window when idle: the app closes and `M3M_RadCal.exe` disappears from Task Manager
@@ -43,7 +44,7 @@ Test on a second PC or a Windows VM with no Python, no exiftool, no GDAL.
   - NIR: 0.10 – 0.70 (varies with vegetation density; dense canopy ~0.5, sparse/mixed ~0.15–0.30)
   - Red: 0.03 – 0.15 for vegetated areas
   - Bare soil: 0.10 – 0.35 across all bands
-  - Check the QA report Page 4 before/after chart: DLS2-only values should cluster near zero; panel-corrected should spread across the full reflectance range
+  - Check the QA report's page 5: the band means and the plant values should fall in these ranges
 
 ### Installer (if built)
 

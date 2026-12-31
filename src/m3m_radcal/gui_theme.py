@@ -114,7 +114,8 @@ footer {{ display: none !important; }}
     background: {NAVY}; color: #fff; font-weight: 700; font-size: 1.05rem;
 }}
 .step-head h2 {{ font-size: 1.2rem; font-weight: 600; margin: 0; color: {NAVY}; }}
-.step-note {{ margin: 0; color: {_MUTED}; }}
+.step-head > div {{ min-width: 0; }}
+.step-note {{ margin: 0; color: {_MUTED}; overflow-wrap: anywhere; }}
 .step-tag {{
     margin-left: auto; flex: none; padding: 2px 12px; border-radius: 999px;
     font-size: .85rem; font-weight: 600; color: {_INK};
@@ -132,6 +133,12 @@ footer {{ display: none !important; }}
 
 .folder-row {{ align-items: flex-end; }}
 .folder-row button {{ height: 42px; flex: 0 0 100px; min-width: 100px; }}
+/* The box grows so that a long path shows in full: panel folders often differ only
+   at the end. No scrollbar, which on Windows covers the text of a one-line box. */
+.folder-row textarea {{
+    field-sizing: content; height: auto !important; max-height: none !important;
+    white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden !important;
+}}
 .choices .wrap {{ flex-direction: column; align-items: flex-start; }}
 .progress {{
     height: 10px; border-radius: 5px; overflow: hidden; background: {_LINE};

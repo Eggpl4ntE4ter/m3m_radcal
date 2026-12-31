@@ -52,9 +52,11 @@ from m3m_radcal.vignette import VignetteCenter, apply_vignette_center
 # Sentera ~11% calibrated reflectance panel, used until the user edits it.
 _BUILTIN_PANEL = PanelCertificate(
     panel_serial="Sentera-11pct",
-    calibration_date="2026-04-30",
+    calibration_date="2025-04-30",
     reflectance={"Green": 0.1096, "Red": 0.1081, "RedEdge": 0.1069, "NIR": 0.1049},
 )
+# The date above had the wrong year up to 0.2.0 and was saved with the settings.
+_WRONG_BUILTIN_DATE = "2026-04-30"
 
 _MODES: dict[str, CalibrationMode] = {
     "Panel + sun sensor (recommended)": CalibrationMode.HYBRID,
@@ -376,7 +378,7 @@ def _run_calibration(
         report_dir = float_dir or uint_dir
         if report and results and report_dir is not None:
             yield "\n\n".join([*lines, "Writing the quality report…"])
-            lines.append(_write_report(report_dir, flight, results))
+            lines.append(_write_report(report_dir, flight, results, len(failures)))
         yield "\n\n".join([*lines, *failures[:10], notes])
     except Exception as exc:
         log.exception("Calibration stopped")
@@ -397,7 +399,9 @@ def _minutes(seconds: float) -> str:
     return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min"
 
 
-def _write_report(out: Path, flight: Flight, results: list[CalibrationResult]) -> str:
+def _write_report(
+    out: Path, flight: Flight, results: list[CalibrationResult], n_failed: int
+) -> str:
     path = out / "qa_report.pdf"
     try:
         from m3m_radcal.qa import generate_qa_report
@@ -410,6 +414,7 @@ def _write_report(out: Path, flight: Flight, results: list[CalibrationResult]) -
             pre_captures=flight.pre.captures,
             post_captures=flight.post.captures,
             mode=flight.mode,
+            n_failed=n_failed,
         )
     except Exception as exc:
         log.exception("QA report failed")
@@ -597,6 +602,17 @@ def _folder_row(label: str, value: str, hint: str) -> gr.Textbox:
     return box
 
 
+def _panel_date(saved: dict[str, Any]) -> str:
+    """The saved certificate date, unless it is the old wrong default."""
+    value = str(saved.get("panel_date", _BUILTIN_PANEL.calibration_date))
+    untouched = saved.get("panel_serial") == _BUILTIN_PANEL.panel_serial and saved.get(
+        "panel_values"
+    ) == [_BUILTIN_PANEL.reflectance[b] for b in BANDS]
+    if value == _WRONG_BUILTIN_DATE and untouched:
+        return _BUILTIN_PANEL.calibration_date
+    return value
+
+
 def _pick(saved: dict[str, Any], key: str, options: dict[str, Any]) -> str:
     value = saved.get(key)
     return value if value in options else next(iter(options))
@@ -609,7 +625,7 @@ def _run_buttons(*, running: bool) -> list[Any]:
 
 def build_ui() -> gr.Blocks:
     demo: gr.Blocks
-    with gr.Blocks(title="M3M RadCal") as demo:
+    with gr.Blocks(title="M3M RadCal", fill_width=True) as demo:
         with gr.Row(elem_id="app-header"):
             gr.HTML(
                 "<h1>Mavic 3M calibration</h1>"
@@ -682,7 +698,7 @@ def _build_calibrate_tab(demo: gr.Blocks) -> None:
                     )
                     cal_date = gr.Textbox(
                         label="Certificate date (YYYY-MM-DD)",
-                        value=saved.get("panel_date", _BUILTIN_PANEL.calibration_date),
+                        value=_panel_date(saved),
                     )
                 with gr.Row():
                     reflectance = [

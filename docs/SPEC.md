@@ -183,7 +183,9 @@ m3m_radcal/
 │   ├── interpolation.py                # time-based ρ interpolation
 │   ├── io_geotiff.py                   # reading raw TIFF, writing calibrated TIFF
 │   ├── export.py                       # Float32 → UInt16 compatibility export (§5.11)
-│   ├── qa.py                           # QA PDF report generation (§5.9)
+│   ├── qa.py                           # quality report: judging and PDF (§5.9)
+│   ├── qa_photos.py                    # quality report: reads the calibrated files
+│   ├── qa_consistency.py               # quality report: compares overlapping photos
 │   ├── gui.py                          # Gradio desktop GUI (launched by `m3m-radcal gui`)
 │   ├── gui_theme.py                    # GUI colours and styling
 │   ├── desktop.py                      # shows the GUI in its own window (Windows)
@@ -520,7 +522,9 @@ def write_calibrated_image(
 
 ### 5.9 `qa.py`
 
-Generates a per-flight QA report as a multi-page PDF (using `fpdf2` + `matplotlib`).
+Generates a per-flight quality report as a five-page PDF (`fpdf2` + `matplotlib`).
+`qa_photos.py` reads the calibrated files, `qa_consistency.py` compares overlapping
+photos, and `qa.py` judges and draws the results.
 
 ```python
 def generate_qa_report(
@@ -533,25 +537,34 @@ def generate_qa_report(
     post_captures: dict[str, PanelCapture] | None = None,
     mode: CalibrationMode = CalibrationMode.HYBRID,
     sample_every: int = 5,
+    n_failed: int = 0,
 ) -> Path:
-    """Generate a QA PDF report for a calibration run.
-
-    Can be called from code (pass results directly) or by the `qa` CLI command
-    (which infers stats from the TIFFs on disk when results are not available).
-
-    PDF contents (implemented pages):
-      Page 1 – Summary: flight date, image count, band counts, flagged images,
-               attitude-suspect count, calibration mode, panel serial
-      Page 2 – Reflectance distributions: per-band histograms sampled from
-               calibrated TIFFs; pct of pixels outside [0, 1] flagged red/yellow
-      Page 3 – Panel validation: pre/post ρ comparison per band, drift %, and
-               the panel ROI mean-vs-certificate scatter plot
-
-    Placeholder pages (deferred to v2):
-      Page 4 – Spatial coverage map
-      Page 5 – Temporal consistency (ρ interpolation curve, DLS2 time series)
-    """
 ```
+
+It works from the calibrated files alone (Float32 or UInt16), which record their own
+mode and ρ. Each page has its finding at the top:
+
+| Page | Content | Marked "Check" when |
+|---|---|---|
+| 1 Summary | All checks, what to do, flight facts | |
+| 2 Reflectance panel | ρ before and after, change per band | change > 10% ("Note" > 5%) |
+| 3 Spatial consistency | Overlapping photos compared; the average photo, centre to corner | median difference > 0.02 |
+| 4 Temporal consistency | Same ground on later flight lines, sun sensor, ρ per photo | estimated drift > 0.02 |
+| 5 Reflectance values | Histograms, pixels outside 0-1, plants vs. other ground | > 5% outside ("Problem" > 10%) |
+
+Pages 3 and 4 lay each photo out on flat ground at take-off height, using GPS
+position, height and heading (gimbal yaw + roll: straight down, DJI writes the same
+direction as roll 0 or as yaw turned by 180 with roll 180). They take the median
+difference over the ground two photos share (at least 25% of the frame). If the
+shared ground correlates below 0.5, the result is "Not checked".
+
+Drift is fitted to pairs at least 60 s apart (Huber regression of difference on time
+gap), together with flight direction and linear slopes across the frame, which
+otherwise look like drift. Its standard error is a delete-group jackknife over 10
+stretches of the flight. "Check" needs a drift above 0.02 and above twice that error.
+The 0.02 limit is the project's tolerance for unchanged ground (docs/VALIDATION.md).
+Relative (dls-only) values are shown but not judged. Comparing
+flights on different dates is outside this report.
 
 ### 5.10 `cli.py`
 
@@ -596,7 +609,7 @@ Usage:
     [--panel-pre DIR]
     [--panel-post DIR]
     [--mode {panel-only,dls-only,hybrid}]
-    [--sample-every N]            # sample every N-th TIFF (default 5)
+    [--sample-every N]            # every N-th capture for the distributions (default 5)
     [--verbose / -v]
     # generates a multi-page PDF QA report; see §5.9 for report contents
 
@@ -785,7 +798,7 @@ This is what Theodore will actually do, day to day. Document this in `docs/workf
        --panel-post raw_panels/panel-post/ \
        --mode hybrid
      ```
-   - Review the QA report (`./calibrated/qa_report.md`) — check ρ drift between pre/post (large drift = inconsistent illumination, consider re-flying or accepting larger uncertainty).
+   - Review the QA report (`./calibrated/qa_report.pdf`) — check ρ drift between pre/post (large drift = inconsistent illumination, consider re-flying or accepting larger uncertainty).
 4. **In WebODM:** create a project, drag in `./calibrated/*.TIF` and `./raw/*_D.JPG` (RGB), set `radiometric-calibration: none`, process as normal.
 
 ---

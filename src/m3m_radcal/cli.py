@@ -210,6 +210,7 @@ def calibrate(
                 pre_captures=flight.pre.captures,
                 post_captures=flight.post.captures,
                 mode=mode,
+                n_failed=errors,
             )
             typer.echo(f"QA report saved: {qa_report}")
         except Exception as exc:
@@ -434,7 +435,7 @@ def qa(
         CalibrationMode.HYBRID, "--mode", help="Calibration mode used."
     ),
     sample_every: int = typer.Option(
-        5, "--sample-every", help="Sample every N-th TIFF for histograms."
+        5, "--sample-every", help="Use every N-th capture for the pixel distributions."
     ),
     vignette_center: VignetteCenter = typer.Option(
         VignetteCenter.PER_BAND, "--vignette-center",

@@ -25,7 +25,7 @@ def _form(flight: str, mode: int = 2) -> list[object]:
         list(gui._MODES)[mode],
         next(iter(gui._CENTERS)),
         "SN",
-        "2026-04-30",
+        "2025-04-30",
         *_VALUES,
     ]
 
@@ -231,3 +231,18 @@ def test_browser_opens_only_if_the_window_does_not(
     monkeypatch.setattr(gui.webbrowser, "open", open_page)
     gui.launch()
     assert len(opened) == (0 if shown else 1)
+
+
+def test_old_wrong_certificate_date_is_corrected() -> None:
+    """Only the untouched built-in panel; another panel keeps its own date."""
+    values = [gui._BUILTIN_PANEL.reflectance[b] for b in gui.BANDS]
+    saved = {
+        "panel_serial": gui._BUILTIN_PANEL.panel_serial,
+        "panel_date": "2026-04-30",
+        "panel_values": values,
+    }
+    assert gui._panel_date(saved) == "2025-04-30"
+    assert gui._panel_date({}) == "2025-04-30"
+    assert gui._panel_date({**saved, "panel_serial": "Other"}) == "2026-04-30"
+    assert gui._panel_date({**saved, "panel_values": [0.5] * 4}) == "2026-04-30"
+    assert gui._panel_date({**saved, "panel_date": "2027-04-30"}) == "2027-04-30"

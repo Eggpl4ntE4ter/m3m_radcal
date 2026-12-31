@@ -109,7 +109,8 @@ m3m-radcal calibrate raw/ calibrated/ \
 #    --vignette-center optical to match folders calibrated before that default.
 m3m-radcal compare-vignette raw/
 
-# 3. QA report for a folder calibrated earlier
+# 3. Quality report for a folder calibrated earlier (Float32 or UInt16). It checks the
+#    panel, whether overlapping photos agree, and whether the flight drifted over time
 m3m-radcal qa calibrated/ \
   --panel-config panel.yaml \
   --panel-pre  raw_panels/panel-pre/ \

@@ -1,1045 +1,1228 @@
-"""Quality assessment reporting for m3m-radcal calibration runs.
+"""Quality report (PDF) for a calibrated flight.
 
-Usage (from code)::
+One page per question, each with its finding at the top:
 
-    from m3m_radcal.qa import generate_qa_report
-    report_path = generate_qa_report(
-        calibrated_dir=Path("calibrated/"),
-        output_path=Path("qa_report.pdf"),
-        results=calibration_results,
-        panel_certificate=certificate,
-        pre_captures=pre_captures,
-        post_captures=post_captures,
-        mode=CalibrationMode.HYBRID,
-    )
+  1  Summary              is this flight usable, and what needs a look?
+  2  Reflectance panel    did the panel read the same before and after?
+  3  Spatial consistency  do overlapping photos agree on the same ground?
+  4  Temporal consistency did the result drift between take-off and landing?
+  5  Reflectance values   are the values plausible?
 
-Usage (CLI-only, no CalibrationResult objects)::
-
-    report_path = generate_qa_report(
-        calibrated_dir=Path("calibrated/"),
-        output_path=Path("qa_report.pdf"),
-    )
+``qa_photos`` reads the files, ``qa_consistency`` does the comparisons, and this
+module judges and draws the results. It works from the calibrated files alone
+(Float32 or UInt16); passing the results and panel captures of the run adds the
+panel page and the number of failed photos.
 """
+
 from __future__ import annotations
 
 import io
 import logging
+import math
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
+from enum import IntEnum
 from pathlib import Path
 
 import numpy as np
 from fpdf import FPDF, XPos, YPos
+from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 
-from m3m_radcal.calibration import CalibrationMode, CalibrationResult
-from m3m_radcal.io_geotiff import NODATA, read_reflectance
-from m3m_radcal.metadata import read_metadata_batch_lenient
-from m3m_radcal.panel import PanelCapture, PanelCertificate, _mad_filter, _polygon_mask
+from m3m_radcal.calibration import CalibrationMode, CalibrationResult, rho_endpoints
+from m3m_radcal.exceptions import CalibrationError
+from m3m_radcal.panel import PanelCapture, PanelCertificate
+from m3m_radcal.qa_consistency import (
+    TOLERANCE,
+    Frame,
+    Overlaps,
+    average_frame,
+    compare_overlaps,
+    usable,
+)
+from m3m_radcal.qa_photos import (
+    BAND_ORDER,
+    NDVI_THRESHOLD,
+    FlightPhotos,
+    Photo,
+    read_flight,
+)
 
 log = logging.getLogger(__name__)
 
 _VERSION = "0.2.0"
-_BAND_ORDER: list[str] = ["Green", "Red", "RedEdge", "NIR"]
 
-# Matplotlib colours per band (normalised 0-1 for mpl, 0-255 for fpdf2)
-_BAND_MPL: dict[str, str] = {
-    "Green":   "#00a000",
-    "Red":     "#dc2828",
-    "RedEdge": "#dc8200",
-    "NIR":     "#6432c8",
+# InnoTech Alberta palette, as in gui_theme.py. Chart bands are always named in
+# text as well, because orange is pale on white.
+_NAVY, _INK, _MUTED, _LINE = "#003a70", "#1c2b3a", "#52616f", "#d5dee6"
+_BAND_COLOURS = {
+    "Green": "#028342",
+    "Red": "#93192e",
+    "RedEdge": "#ef8b22",
+    "NIR": "#1d51a3",
 }
-_BAND_RGB: dict[str, tuple[int, int, int]] = {
-    "Green":   (0,   160,   0),
-    "Red":     (220,  40,  40),
-    "RedEdge": (220, 130,   0),
-    "NIR":     (100,  50, 200),
+_DIVERGING = LinearSegmentedColormap.from_list(
+    "darker_brighter", ["#1d51a3", "#9db9de", "#eeeeee", "#f3bd84", "#b8590a"]
+)
+
+_OUTSIDE_CHECK_PCT = 5.0
+_OUTSIDE_PROBLEM_PCT = 10.0
+_PANEL_NOTE_PCT = 5.0
+_PANEL_CHECK_PCT = 10.0
+_TILTED_CHECK_PCT = 10.0
+
+_NO_MATCH = "The photos could not be matched to each other on the ground."
+_NO_MATCH_ADVICE = (
+    "Ignore the spatial and temporal numbers. This happens over very even or hilly "
+    "ground, or if position or heading are wrong in the photos."
+)
+
+_PANEL_PAGE, _SPATIAL_PAGE, _TEMPORAL_PAGE, _VALUES_PAGE = 2, 3, 4, 5
+_WIDTH = 180.0  # mm between the margins of an A4 page
+
+
+class Level(IntEnum):
+    """Ordered from best to worst."""
+
+    NOT_CHECKED = 0
+    OK = 1
+    NOTE = 2
+    CHECK = 3
+    PROBLEM = 4
+
+
+_LEVEL_STYLE = {
+    Level.NOT_CHECKED: ("Not checked", "#7a8894"),
+    Level.OK: ("OK", "#028342"),
+    Level.NOTE: ("Note", "#1d51a3"),
+    Level.CHECK: ("Check", "#a85a00"),
+    Level.PROBLEM: ("Problem", "#93192e"),
 }
 
-# QA thresholds
-_REFL_MIN = 0.0
-_REFL_MAX = 1.0
-_RED_OUTLIER_PCT  = 10.0   # >10 % pixels outside 0-1 → red flag
-_YELLOW_OUTLIER_PCT = 5.0  # 5-10 % → yellow flag
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    level: Level
+    subject: str
+    text: str
+    page: int | None = None
+    advice: str = ""
 
 
-# ---------------------------------------------------------------------------
-# Data containers
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class BandHistogram:
+@dataclass(frozen=True, slots=True)
+class PanelChange:
     band: str
-    counts: np.ndarray
-    bin_edges: np.ndarray
-    n_images_sampled: int
-    n_pixels: int
-    pct_below_zero: float
-    pct_above_one: float
-    mean: float
-    std: float
+    certificate: float
+    before: float | None  # panel factor rho = certificate / panel reading
+    after: float | None
+
+    @property
+    def change_pct(self) -> float | None:
+        if not self.before or not self.after:
+            return None
+        return 100.0 * (self.after / self.before - 1.0)
 
 
-@dataclass
-class VegSoilStats:
-    """Per-band reflectance split by NDVI threshold into vegetation and soil."""
-    ndvi_threshold: float
-    veg_pct: float                    # % of sampled pixels classified as vegetation
-    veg_mean: dict[str, float]        # band → mean reflectance for vegetation pixels
-    veg_std:  dict[str, float]
-    soil_mean: dict[str, float]
-    soil_std:  dict[str, float]
-    n_pairs_sampled: int
-
-
-@dataclass
+@dataclass(slots=True)
 class QAStats:
-    generated_at: datetime
     calibrated_dir: Path
     mode: CalibrationMode
-    n_images: int              # total unique images (all bands combined)
-    n_succeeded: int
-    n_failed: int
-    n_attitude_suspect: int
-    flight_date: str           # "YYYY-MM-DD" or "unknown"
-    band_histograms: dict[str, BandHistogram]
-    panel_certificate: PanelCertificate | None
-    pre_captures: dict[str, PanelCapture]
-    post_captures: dict[str, PanelCapture]
-    results: list[CalibrationResult] = field(default_factory=list)
-    veg_soil: VegSoilStats | None = None
+    flight: FlightPhotos
+    n_failed: int = 0
+    certificate: PanelCertificate | None = None
+    pre: dict[str, PanelCapture] = field(default_factory=dict)
+    post: dict[str, PanelCapture] = field(default_factory=dict)
+    panel: list[PanelChange] = field(default_factory=list)
+    used: dict[str, list[Photo]] = field(default_factory=dict)
+    overlaps: dict[str, Overlaps] = field(default_factory=dict)
+    frames: dict[str, Frame] = field(default_factory=dict)
+
+    @property
+    def absolute(self) -> bool:
+        return self.mode is not CalibrationMode.DLS_ONLY
+
+    @property
+    def start(self) -> datetime | None:
+        return self.flight.photos[0].time if self.flight.photos else None
+
+    def minutes(self, when: datetime) -> float:
+        assert self.start is not None
+        return (when - self.start).total_seconds() / 60.0
 
 
 # ---------------------------------------------------------------------------
-# Data gathering
+# Gathering
 # ---------------------------------------------------------------------------
-
-
-def _compute_band_histograms(
-    calibrated_dir: Path,
-    sample_every: int = 5,
-    n_bins: int = 80,
-) -> dict[str, BandHistogram]:
-    """Sample *_REFL.TIF files and compute per-band reflectance histograms.
-
-    Reads every ``sample_every``-th image per band to keep memory usage low.
-    """
-    tiffs = sorted(calibrated_dir.glob("*_REFL.TIF"))
-    if not tiffs:
-        tiffs = sorted(calibrated_dir.glob("*_REFL.tif"))
-
-    # One batched exiftool call to group files by band (avoids per-file
-    # subprocess overhead)
-    band_tiffs: dict[str, list[Path]] = {b: [] for b in _BAND_ORDER}
-    try:
-        all_md, failures = read_metadata_batch_lenient(tiffs)
-    except Exception:
-        log.exception(
-            "Could not read metadata from calibrated TIFFs in %s — "
-            "histograms will be empty", calibrated_dir,
-        )
-        return {}
-    for path, reason in failures:
-        log.warning("Skipping %s: %s", path.name, reason)
-    for md in all_md:
-        if md.band_name in band_tiffs:
-            band_tiffs[md.band_name].append(md.file_path)
-
-    histograms: dict[str, BandHistogram] = {}
-    hist_range = (-0.05, 1.05)
-
-    for band in _BAND_ORDER:
-        paths = band_tiffs[band][::sample_every]
-        if not paths:
-            continue
-
-        pixel_chunks: list[np.ndarray] = []
-        for p in paths:
-            try:
-                data = read_reflectance(p)
-                valid = data[data != NODATA].ravel()
-                if valid.size > 0:
-                    pixel_chunks.append(valid)
-            except Exception:
-                continue
-
-        if not pixel_chunks:
-            continue
-
-        all_px = np.concatenate(pixel_chunks)
-        n = len(all_px)
-        pct_lo = 100.0 * float(np.sum(all_px < _REFL_MIN)) / n if n else 0.0
-        pct_hi = 100.0 * float(np.sum(all_px > _REFL_MAX)) / n if n else 0.0
-        clipped = np.clip(all_px, *hist_range)
-        counts, edges = np.histogram(clipped, bins=n_bins, range=hist_range)
-
-        histograms[band] = BandHistogram(
-            band=band,
-            counts=counts,
-            bin_edges=edges,
-            n_images_sampled=len(paths),
-            n_pixels=n,
-            pct_below_zero=pct_lo,
-            pct_above_one=pct_hi,
-            mean=float(np.mean(all_px)),
-            std=float(np.std(all_px)),
-        )
-
-    return histograms
-
-
-def _compute_veg_soil_stats(
-    calibrated_dir: Path,
-    sample_every: int = 15,
-    ndvi_threshold: float = 0.20,
-) -> VegSoilStats | None:
-    """Separate vegetation from soil using NDVI and return per-band reflectance means.
-
-    Pairs calibrated NIR and Red TIFFs, computes per-pixel NDVI, classifies
-    pixels as vegetation (NDVI > threshold) or soil, then aggregates per-band
-    reflectance for all four bands.  Subsamples every other pixel to keep
-    memory use bounded.
-    """
-    suffix_by_band = {
-        "Green": "MS_G", "Red": "MS_R", "RedEdge": "MS_RE", "NIR": "MS_NIR",
-    }
-
-    nir_tiffs = sorted(calibrated_dir.glob("*_MS_NIR_REFL.TIF"))[::sample_every]
-    if not nir_tiffs:
-        return None
-
-    veg_acc:  dict[str, list[np.ndarray]] = {b: [] for b in suffix_by_band}
-    soil_acc: dict[str, list[np.ndarray]] = {b: [] for b in suffix_by_band}
-    n_pairs = 0
-
-    for nir_p in nir_tiffs:
-        stem = nir_p.stem.replace("_MS_NIR_REFL", "")
-        red_p = nir_p.with_name(stem + "_MS_R_REFL.TIF")
-        if not red_p.exists():
-            continue
-        try:
-            nir = read_reflectance(nir_p)
-            red = read_reflectance(red_p)
-        except Exception:
-            continue
-
-        valid = (nir != NODATA) & (red != NODATA) & (nir > 0) & (red > 0)
-        denom = np.where(valid, nir + red, 1.0)
-        ndvi  = np.where(valid, (nir - red) / denom, -999.0)
-        veg_mask  = valid & (ndvi >  ndvi_threshold)
-        soil_mask = valid & (ndvi <= ndvi_threshold)
-        n_pairs += 1
-
-        for band, suffix in suffix_by_band.items():
-            bp = nir_p.with_name(stem + f"_{suffix}_REFL.TIF")
-            if not bp.exists():
-                continue
-            try:
-                data = read_reflectance(bp)
-            except Exception:
-                continue
-            # Subsample every other pixel to limit memory
-            px = data[::2, ::2]
-            vm = veg_mask[::2, ::2]
-            sm = soil_mask[::2, ::2]
-            if vm.any():
-                veg_acc[band].append(px[vm])
-            if sm.any():
-                soil_acc[band].append(px[sm])
-
-    if n_pairs == 0:
-        return None
-
-    def _agg(
-        acc: dict[str, list[np.ndarray]],
-    ) -> tuple[dict[str, float], dict[str, float]]:
-        means, stds = {}, {}
-        for b, chunks in acc.items():
-            if chunks:
-                v = np.concatenate(chunks)
-                means[b] = float(np.mean(v))
-                stds[b]  = float(np.std(v))
-            else:
-                means[b] = float("nan")
-                stds[b]  = float("nan")
-        return means, stds
-
-    veg_m, veg_s   = _agg(veg_acc)
-    soil_m, soil_s = _agg(soil_acc)
-
-    total_veg  = sum(a.size for chunks in veg_acc.values()  for a in chunks)
-    total_soil = sum(a.size for chunks in soil_acc.values() for a in chunks)
-    total = total_veg + total_soil
-    veg_pct = 100.0 * total_veg / total if total > 0 else float("nan")
-
-    return VegSoilStats(
-        ndvi_threshold=ndvi_threshold,
-        veg_pct=veg_pct,
-        veg_mean=veg_m,
-        veg_std=veg_s,
-        soil_mean=soil_m,
-        soil_std=soil_s,
-        n_pairs_sampled=n_pairs,
-    )
 
 
 def _build_stats(
     calibrated_dir: Path,
     *,
-    results: list[CalibrationResult] | None,
+    results: Sequence[CalibrationResult] | None,
     panel_certificate: PanelCertificate | None,
     pre_captures: dict[str, PanelCapture],
     post_captures: dict[str, PanelCapture],
     mode: CalibrationMode,
     sample_every: int,
+    n_failed: int,
 ) -> QAStats:
-    """Aggregate all data needed for report generation."""
-    if results:
-        n_images = len(results)
-        n_succeeded = sum(1 for r in results if r.success)
-        n_failed = n_images - n_succeeded
-        n_suspect = sum(1 for r in results if r.attitude_suspect)
-        dates = sorted({r.capture_time.date() for r in results})
-        flight_date = str(dates[0]) if dates else "unknown"
-    else:
-        tiffs = list(calibrated_dir.glob("*_REFL.TIF")) or list(
-            calibrated_dir.glob("*_REFL.tif")
-        )
-        n_images = len(tiffs)
-        n_succeeded = n_images
-        n_failed = 0
-        n_suspect = 0
-        flight_date = "unknown"
-
-    log.info("Sampling calibrated TIFFs for histograms (every %d)…", sample_every)
-    band_histograms = _compute_band_histograms(
-        calibrated_dir, sample_every=sample_every
+    done = [r for r in results or [] if r.success]
+    flight = read_flight(
+        calibrated_dir,
+        only={r.output_path.name for r in done} if results else None,
+        sample_every=sample_every,
     )
+    if not flight.photos:
+        raise FileNotFoundError(
+            f"No readable calibrated photos (*_REFL.TIF) in {calibrated_dir}"
+        )
+    # The files say how they were made, which beats what the caller assumes.
+    written = Counter(p.mode for p in flight.photos if p.mode)
+    if written:
+        mode = CalibrationMode(written.most_common(1)[0][0])
 
-    log.info("Computing vegetation/soil separation (NDVI threshold)…")
-    veg_soil = _compute_veg_soil_stats(calibrated_dir, sample_every=sample_every)
-
-    return QAStats(
-        generated_at=datetime.now(tz=UTC),
+    stats = QAStats(
         calibrated_dir=calibrated_dir,
         mode=mode,
-        n_images=n_images,
-        n_succeeded=n_succeeded,
-        n_failed=n_failed,
-        n_attitude_suspect=n_suspect,
-        flight_date=flight_date,
-        band_histograms=band_histograms,
-        panel_certificate=panel_certificate,
-        pre_captures=pre_captures,
-        post_captures=post_captures,
-        results=results or [],
-        veg_soil=veg_soil,
+        flight=flight,
+        n_failed=n_failed + len(results or []) - len(done),
+        certificate=panel_certificate,
+        pre=pre_captures,
+        post=post_captures,
     )
-
-
-# ---------------------------------------------------------------------------
-# Final panel validation helpers
-# ---------------------------------------------------------------------------
-
-
-def _read_calibrated_panel_mean(
-    capture: PanelCapture,
-    calibrated_dir: Path,
-) -> float | None:
-    """Return mean reflectance of panel ROI read from a calibrated TIFF, or None.
-
-    Searches calibrated_dir first, then the panel image's own directory.
-    """
-    stem = capture.image_path.stem
-    for path in (
-        calibrated_dir / (stem + "_REFL.TIF"),
-        calibrated_dir / (stem + "_REFL.tif"),
-        capture.image_path.parent / (stem + "_REFL.TIF"),
-        capture.image_path.parent / (stem + "_REFL.tif"),
-    ):
-        if not path.exists():
+    if panel_certificate is not None and stats.absolute:
+        stats.panel = _panel_changes(
+            mode, panel_certificate, pre_captures, post_captures
+        )
+    for band in BAND_ORDER:
+        photos = usable(flight.of_band(band))
+        if not photos:
             continue
+        stats.used[band] = photos
+        overlaps = compare_overlaps(photos)
+        if overlaps is not None:
+            stats.overlaps[band] = overlaps
+        frame = average_frame(photos)
+        if frame is not None:
+            stats.frames[band] = frame
+    return stats
+
+
+def _panel_changes(
+    mode: CalibrationMode,
+    certificate: PanelCertificate,
+    pre: dict[str, PanelCapture],
+    post: dict[str, PanelCapture],
+) -> list[PanelChange]:
+    changes = []
+    for band in BAND_ORDER:
+        value = certificate.reflectance.get(band)
+        before, after = pre.get(band), post.get(band)
+        if value is None or (before is None and after is None):
+            continue
+        factors: list[float | None] = [None, None]
         try:
-            data = read_reflectance(path)
-            valid = data != NODATA
-            roi = _polygon_mask(data.shape, capture.roi_polygon)
-            pixels = data[valid & roi]
-            if pixels.size == 0:
-                return None
-            clean = pixels[_mad_filter(pixels)]
-            return float(np.mean(clean)) if clean.size > 0 else None
-        except Exception:
-            log.debug("Could not read calibrated panel TIFF %s", path, exc_info=True)
-    return None
-
-
-@dataclass
-class _RhoEntry:
-    band: str
-    cert_val: float
-    pre_relative: float | None   # DLS2-normalised mean from pre panel capture
-    post_relative: float | None  # DLS2-normalised mean from post panel capture
-    rho_pre: float | None        # cert / pre_relative
-    rho_post: float | None       # cert / post_relative
-    rho_drift_pct: float | None  # |rho_post - rho_pre| / rho_pre * 100
-
-
-def _compute_rho_entries(stats: QAStats) -> list[_RhoEntry]:
-    """Compute per-band rho values and drift between pre- and post-flight captures.
-
-    Rho = cert / DLS2-relative is the multiplicative correction factor applied
-    to each flight image.  Drift between pre- and post-rho reflects how much
-    the irradiance changed across the flight; this is the actual calibration
-    uncertainty reported on Page 3.
-    """
-    if not stats.panel_certificate:
-        return []
-
-    cert = stats.panel_certificate
-    entries: list[_RhoEntry] = []
-
-    for band in _BAND_ORDER:
-        cert_val = cert.reflectance.get(band)
-        pre_cap  = stats.pre_captures.get(band)
-        post_cap = stats.post_captures.get(band)
-        if cert_val is None or (pre_cap is None and post_cap is None):
+            if before is not None and after is not None:
+                factors = [*rho_endpoints(mode, before, after, certificate)]
+            else:
+                one = before or after
+                assert one is not None
+                factor = rho_endpoints(mode, one, one, certificate)[0]
+                factors = [factor, None] if before is not None else [None, factor]
+        except (CalibrationError, OSError) as exc:
+            log.warning("No panel factor for %s: %s", band, exc)
             continue
-
-        pre_rel  = pre_cap.mean_relative_reflectance  if pre_cap  else None
-        post_rel = post_cap.mean_relative_reflectance if post_cap else None
-        rho_pre  = cert_val / pre_rel  if pre_rel  else None
-        rho_post = cert_val / post_rel if post_rel else None
-
-        if rho_pre is not None and rho_post is not None:
-            drift = abs(rho_post - rho_pre) / rho_pre * 100.0
-        else:
-            drift = None
-
-        entries.append(_RhoEntry(
-            band=band,
-            cert_val=cert_val,
-            pre_relative=pre_rel,
-            post_relative=post_rel,
-            rho_pre=rho_pre,
-            rho_post=rho_post,
-            rho_drift_pct=drift,
-        ))
-
-    return entries
+        changes.append(PanelChange(band, value, factors[0], factors[1]))
+    return changes
 
 
 # ---------------------------------------------------------------------------
-# PDF helpers
+# Judging
 # ---------------------------------------------------------------------------
 
 
-def _fig_to_bytes(fig: Figure) -> io.BytesIO:
-    """Render a matplotlib Figure to PNG bytes without touching plt state."""
-    FigureCanvasAgg(fig)
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=150, bbox_inches="tight")
-    buf.seek(0)
-    return buf
+def _findings(stats: QAStats) -> list[Finding]:
+    return [
+        _photos_finding(stats),
+        _panel_finding(stats),
+        _spatial_finding(stats),
+        _temporal_finding(stats),
+        _values_finding(stats),
+        _tilt_finding(stats),
+    ]
 
 
-def _overall_status(stats: QAStats) -> tuple[str, tuple[int, int, int]]:
-    """Return (label, rgb) for the headline status badge."""
-    red = stats.n_failed > 0
-    yellow = False
+def _photos_finding(stats: QAStats) -> Finding:
+    n = len(stats.flight.photos)
+    lost = stats.n_failed + len(stats.flight.unreadable)
+    if lost:
+        return Finding(
+            Level.PROBLEM,
+            "Photos",
+            f"{n} calibrated, {lost} failed or could not be read.",
+            advice="See the app's messages for the reason, then calibrate again. "
+            "Missing photos can leave holes in the orthomosaic.",
+        )
+    return Finding(Level.OK, "Photos", f"All {n} photos were calibrated and read.")
 
-    for bh in stats.band_histograms.values():
-        bad = bh.pct_below_zero + bh.pct_above_one
-        if bad > _RED_OUTLIER_PCT:
-            red = True
-        elif bad > _YELLOW_OUTLIER_PCT:
-            yellow = True
 
-    if stats.n_attitude_suspect > 0 and stats.n_images > 0:
-        pct = 100 * stats.n_attitude_suspect / stats.n_images
-        if pct > 10:
-            yellow = True
+def _panel_finding(stats: QAStats) -> Finding:
+    name = "Panel before and after"
+    if not stats.absolute:
+        return Finding(
+            Level.CHECK,
+            name,
+            "No panel was used (sun-sensor-only mode), so values are relative.",
+            _PANEL_PAGE,
+            "Use these photos for ratio indices such as NDVI only. Their values "
+            "are not true reflectance.",
+        )
+    changes = {p.band: p.change_pct for p in stats.panel if p.change_pct is not None}
+    if not changes:
+        return Finding(
+            Level.NOT_CHECKED, name, "The panel photos were not given.", _PANEL_PAGE
+        )
+    band = max(changes, key=lambda b: abs(changes[b]))
+    worst = abs(changes[band])
+    text = f"The panel factor changed by up to {worst:.1f}% ({band})."
+    if worst > _PANEL_CHECK_PCT:
+        return Finding(
+            Level.CHECK,
+            name,
+            text,
+            _PANEL_PAGE,
+            "Look at the panel photos for shadow, tilt or a poor outline. If they "
+            "are fine, the light changed; expect more uncertainty in this flight.",
+        )
+    if worst > _PANEL_NOTE_PCT:
+        return Finding(Level.NOTE, name, text, _PANEL_PAGE)
+    return Finding(Level.OK, name, text, _PANEL_PAGE)
 
-    if red:
-        return "NEEDS REVIEW", (200, 40, 40)
-    if yellow:
-        return "REVIEW RECOMMENDED", (220, 150, 0)
-    return "PASS", (30, 160, 60)
+
+def _spatial_finding(stats: QAStats) -> Finding:
+    name = "Spatial consistency"
+    if not stats.overlaps:
+        return Finding(
+            Level.NOT_CHECKED,
+            name,
+            "No overlapping photos looking straight down were found.",
+            _SPATIAL_PAGE,
+        )
+    judged = {b: o for b, o in stats.overlaps.items() if o.reliable}
+    if not judged:
+        return Finding(
+            Level.NOT_CHECKED, name, _NO_MATCH, _SPATIAL_PAGE, _NO_MATCH_ADVICE
+        )
+    band = max(judged, key=lambda b: judged[b].typical)
+    worst = judged[band].typical
+    if not stats.absolute:
+        relative = max(
+            100.0 * o.typical / o.level for o in judged.values() if o.level
+        )
+        return Finding(
+            Level.NOT_CHECKED,
+            name,
+            f"Overlapping photos differ by up to {relative:.0f}%. There is no limit "
+            "for relative values.",
+            _SPATIAL_PAGE,
+        )
+    text = f"Overlapping photos typically agree within {max(worst, 0.001):.3f}."
+    if worst > TOLERANCE:
+        return Finding(
+            Level.CHECK,
+            name,
+            f"Overlapping photos typically differ by {worst:.3f} in {band}.",
+            _SPATIAL_PAGE,
+            "Look at the maps for stripes (changing light) or single odd photos "
+            "(cloud shadow).",
+        )
+    odd = {b: _n_odd(o) for b, o in judged.items()}
+    if any(odd.values()):
+        most = max(odd, key=lambda b: odd[b])
+        return Finding(
+            Level.NOTE,
+            name,
+            f"{text} {odd[most]} of {stats.overlaps[most].n_photos} {most} photos "
+            f"stand out by more than {TOLERANCE:.2f}.",
+            _SPATIAL_PAGE,
+        )
+    return Finding(Level.OK, name, text, _SPATIAL_PAGE)
+
+
+def _temporal_finding(stats: QAStats) -> Finding:
+    name = "Temporal consistency"
+    if stats.overlaps and not any(o.reliable for o in stats.overlaps.values()):
+        return Finding(
+            Level.NOT_CHECKED, name, _NO_MATCH, _TEMPORAL_PAGE
+        )
+    drifts = {
+        b: o.drift
+        for b, o in stats.overlaps.items()
+        if o.reliable and math.isfinite(o.drift)
+    }
+    if not drifts:
+        return Finding(
+            Level.NOT_CHECKED,
+            name,
+            "Too little ground was photographed again later in the flight.",
+            _TEMPORAL_PAGE,
+        )
+    if not stats.absolute:
+        relative = max(
+            abs(100.0 * d / stats.overlaps[b].level)
+            for b, d in drifts.items()
+            if stats.overlaps[b].level
+        )
+        return Finding(
+            Level.NOT_CHECKED,
+            name,
+            f"Estimated drift is up to {relative:.0f}%. There is no limit for "
+            "relative values.",
+            _TEMPORAL_PAGE,
+        )
+    band = max(drifts, key=lambda b: abs(drifts[b]))
+    text = (
+        f"The largest estimated drift from first to last photo is "
+        f"{_drift(stats.overlaps[band])} ({band})."
+    )
+    sure = {b: 2 * stats.overlaps[b].drift_error for b in drifts}
+    if any(abs(d) > max(TOLERANCE, sure[b]) for b, d in drifts.items()):
+        return Finding(
+            Level.CHECK,
+            name,
+            text,
+            _TEMPORAL_PAGE,
+            "Plots flown early and late are not fully comparable. Compare the "
+            "sunlight and panel charts to see when the light changed.",
+        )
+    if any(abs(d) + sure[b] > TOLERANCE for b, d in drifts.items()):
+        return Finding(
+            Level.NOTE,
+            name,
+            f"{text} That is too uncertain to tell whether it is within "
+            f"{TOLERANCE:.2f}.",
+            _TEMPORAL_PAGE,
+        )
+    return Finding(Level.OK, name, text, _TEMPORAL_PAGE)
+
+
+def _values_finding(stats: QAStats) -> Finding:
+    name = "Values between 0 and 1"
+    outside = {b: v.pct_below + v.pct_above for b, v in stats.flight.values.items()}
+    if not outside:
+        return Finding(Level.NOT_CHECKED, name, "No photos sampled.", _VALUES_PAGE)
+    band = max(outside, key=lambda b: outside[b])
+    worst = outside[band]
+    if worst < 0.05:
+        return Finding(
+            Level.OK, name, "Practically all pixels are in range.", _VALUES_PAGE
+        )
+    text = f"Up to {worst:.1f}% of pixels are outside this range ({band})."
+    advice = (
+        "Reflectance above 1 is not physical for ground. Check the panel values and "
+        "outlines, or look for glare and very bright objects."
+    )
+    if worst > _OUTSIDE_PROBLEM_PCT:
+        return Finding(Level.PROBLEM, name, text, _VALUES_PAGE, advice)
+    if worst > _OUTSIDE_CHECK_PCT:
+        return Finding(Level.CHECK, name, text, _VALUES_PAGE, advice)
+    return Finding(Level.OK, name, text, _VALUES_PAGE)
+
+
+def _tilt_finding(stats: QAStats) -> Finding:
+    name = "Sun sensor level"
+    if stats.mode is CalibrationMode.PANEL_ONLY:
+        return Finding(
+            Level.NOT_CHECKED, name, "The sun sensor was not used in panel-only mode."
+        )
+    n = len(stats.flight.photos)
+    tilted = sum(p.attitude_suspect for p in stats.flight.photos)
+    pct = 100.0 * tilted / n
+    if not tilted:
+        return Finding(Level.OK, name, "The drone was level enough in every photo.")
+    text = f"The drone was strongly tilted in {tilted} photos ({pct:.0f}%)."
+    if pct > _TILTED_CHECK_PCT:
+        return Finding(
+            Level.CHECK,
+            name,
+            text,
+            advice="Tilt makes the sun sensor misread the light, often in wind or at "
+            "speed. Check that the spatial consistency is still good.",
+        )
+    return Finding(Level.NOTE, name, text)
+
+
+def _verdict(findings: Sequence[Finding]) -> tuple[Level, str]:
+    worst = max(f.level for f in findings)
+    if worst is Level.PROBLEM:
+        return worst, "Fix the problems below before using this flight"
+    if worst is Level.CHECK:
+        return worst, "Check the points below before using this flight"
+    if any(
+        f.level is Level.NOT_CHECKED and f.page is not None for f in findings
+    ):
+        return Level.NOTE, "No problems found, but not everything could be checked"
+    if worst is Level.NOTE:
+        return Level.OK, "No problems found, with notes below"
+    return Level.OK, "No problems found"
+
+
+def _n_odd(overlaps: Overlaps) -> int:
+    return int(np.count_nonzero(np.abs(overlaps.photo_offsets()) > TOLERANCE))
+
+
+# ---------------------------------------------------------------------------
+# PDF building blocks
+# ---------------------------------------------------------------------------
+
+
+def _rgb(colour: str) -> tuple[int, int, int]:
+    r, g, b = bytes.fromhex(colour[1:])
+    return r, g, b
 
 
 class _PDF(FPDF):
-    """FPDF subclass with shared header/footer."""
-
-    def header(self) -> None:
-        self.set_font("Helvetica", style="I", size=8)
-        self.set_text_color(140, 140, 140)
-        self.cell(
-            0, 6, "m3m-radcal  ·  QA Report",
-            new_x=XPos.RIGHT, new_y=YPos.TOP, align="L",
-        )
-        self.cell(
-            0, 6, f"Page {self.page_no()}",
-            new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="R",
-        )
-        self.set_text_color(0, 0, 0)
-        self.ln(1)
+    def __init__(self, title: str) -> None:
+        super().__init__(orientation="P", unit="mm", format="A4")
+        self.running_title = title
+        self.set_auto_page_break(auto=True, margin=16)
+        self.set_margins(left=15, top=14, right=15)
 
     def footer(self) -> None:
-        self.set_y(-13)
-        self.set_font("Helvetica", style="I", size=7)
-        self.set_text_color(160, 160, 160)
-        self.cell(
-            0, 8,
-            f"Generated by m3m-radcal v{_VERSION}  ·  "
-            f"{datetime.now(tz=UTC).strftime('%Y-%m-%d %H:%M UTC')}",
-            align="C",
+        self.set_y(-12)
+        self.set_font("Helvetica", size=8)
+        self.set_text_color(*_rgb(_MUTED))
+        self.cell(_WIDTH - 20, 6, self.running_title)
+        self.cell(20, 6, f"Page {self.page_no()}", align="R")
+
+    def text_block(
+        self, text: str, *, size: float = 9.5, style: str = "", colour: str = _INK
+    ) -> None:
+        self.set_font("Helvetica", style=style, size=size)
+        self.set_text_color(*_rgb(colour))
+        self.multi_cell(
+            _WIDTH, size * 0.48, text, align="L",
+            new_x=XPos.LMARGIN, new_y=YPos.NEXT,
         )
 
+    def heading(self, text: str) -> None:
+        self.ln(4)
+        self.text_block(text, size=12, style="B", colour=_NAVY)
+        self.ln(1)
 
-def _section_header(pdf: _PDF, title: str) -> None:
-    pdf.set_fill_color(55, 75, 130)
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font("Helvetica", style="B", size=10)
-    pdf.cell(
-        0, 7, f"  {title}",
-        fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT,
-    )
-    pdf.set_text_color(0, 0, 0)
-    pdf.set_font("Helvetica", size=9)
+    def pill(self, level: Level, width: float = 24, height: float = 5.6) -> None:
+        label, colour = _LEVEL_STYLE[level]
+        self.set_fill_color(*_rgb(colour))
+        self.set_text_color(255, 255, 255)
+        self.set_font("Helvetica", style="B", size=8.5)
+        self.cell(width, height, label, fill=True, align="C")
+
+    def topic(self, title: str, finding: Finding) -> None:
+        """Start a page with its title and what was found."""
+        self.add_page()
+        self.text_block(title, size=18, style="B", colour=_NAVY)
+        self.ln(2)
+        self.pill(finding.level)
+        self.set_x(self.l_margin + 27)
+        self.set_font("Helvetica", style="B", size=10)
+        self.set_text_color(*_rgb(_INK))
+        self.multi_cell(
+            _WIDTH - 27, 5.6, finding.text, align="L",
+            new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+        )
+        self.ln(2)
+
+    def rows(
+        self,
+        header: Sequence[str],
+        body: Sequence[Sequence[str]],
+        widths: Sequence[float],
+    ) -> None:
+        """A plain table: first column left, the others right-aligned."""
+        self.set_draw_color(*_rgb(_LINE))
+        self.set_font("Helvetica", style="B", size=8.5)
+        self.set_text_color(*_rgb(_MUTED))
+        for i, (text, w) in enumerate(zip(header, widths, strict=True)):
+            self.cell(w, 6, text, border="B", align="R" if i else "L")
+        self.ln()
+        self.set_font("Helvetica", size=9.5)
+        self.set_text_color(*_rgb(_INK))
+        for line in body:
+            for i, (text, w) in enumerate(zip(line, widths, strict=True)):
+                self.cell(w, 6, text, border="B", align="R" if i else "L")
+            self.ln()
+        self.ln(2)
+
+    def figure(self, fig: Figure) -> None:
+        FigureCanvasAgg(fig)
+        buffer = io.BytesIO()
+        fig.savefig(buffer, format="png", dpi=200)
+        buffer.seek(0)
+        w, h = fig.get_size_inches()
+        self.image(buffer, x=self.l_margin, w=_WIDTH, h=_WIDTH * h / w)
+        self.ln(1)
+
+
+def _figure(
+    height_in: float,
+    rows: int,
+    cols: int,
+    *,
+    sharex: bool = False,
+    sharey: bool = False,
+) -> tuple[Figure, np.ndarray]:
+    """A full-width figure; text sizes are true sizes on the printed page."""
+    fig = Figure(figsize=(_WIDTH / 25.4, height_in), layout="constrained")
+    return fig, fig.subplots(rows, cols, squeeze=False, sharex=sharex, sharey=sharey)
+
+
+def _style(ax: Axes, title: str = "") -> None:
+    if title:
+        ax.set_title(title, fontsize=9, fontweight="bold", color=_INK, loc="left")
+    ax.tick_params(labelsize=7.5, colors=_MUTED, length=2)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_color(_LINE)
+    ax.xaxis.label.set(fontsize=8, color=_MUTED)
+    ax.yaxis.label.set(fontsize=8, color=_MUTED)
+    ax.set_axisbelow(True)
+
+
+def _num(value: float | None, digits: int = 3, *, sign: bool = False) -> str:
+    if value is None or not math.isfinite(value):
+        return "-"
+    text = f"{value:{'+' if sign else ''}.{digits}f}"
+    return text if float(text) else f"{0:.{digits}f}"
+
+
+def _signed(value: float) -> str:
+    """One decimal with a sign, and no sign on a rounded zero."""
+    return f"{value:+.1f}" if abs(value) >= 0.05 else "0.0"
+
+
+def _drift(overlaps: Overlaps) -> str:
+    """Drift with twice its standard error, which covers about 95%."""
+    if not math.isfinite(overlaps.drift):
+        return "-"
+    return f"{_num(overlaps.drift, sign=True)} \xb1 {2 * overlaps.drift_error:.3f}"
+
+
+def _pct_of(value: float, level: float, *, sign: bool = False) -> str:
+    if not math.isfinite(value) or not level:
+        return "-"
+    return f"{_num(100.0 * value / level, 1, sign=sign)}%"
+
+
+def _pdf_text(text: str) -> str:
+    """The built-in PDF fonts only hold Latin-1; a folder name may hold more."""
+    return text.encode("latin-1", "replace").decode("latin-1")
+
+
+# ---------------------------------------------------------------------------
+# Page 1: summary
+# ---------------------------------------------------------------------------
+
+
+def _page_summary(pdf: _PDF, stats: QAStats, findings: Sequence[Finding]) -> None:
+    pdf.add_page()
+    pdf.text_block("Calibration quality report", size=22, style="B", colour=_NAVY)
     pdf.ln(1)
-
-
-def _kv(pdf: _PDF, key: str, value: str, key_w: int = 65) -> None:
-    pdf.set_font("Helvetica", style="B", size=9)
-    pdf.cell(key_w, 5, key, new_x=XPos.RIGHT, new_y=YPos.TOP)
-    pdf.set_font("Helvetica", size=9)
-    pdf.cell(0, 5, value, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-
-
-def _placeholder_page(pdf: _PDF, title: str, note: str) -> None:
-    pdf.add_page()
-    pdf.set_font("Helvetica", style="B", size=16)
-    pdf.cell(0, 12, title, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    pdf.set_font("Helvetica", style="I", size=10)
-    pdf.set_text_color(120, 120, 120)
-    pdf.multi_cell(0, 6, note)
-    pdf.set_text_color(0, 0, 0)
-
-
-# ---------------------------------------------------------------------------
-# Page 1 – Summary
-# ---------------------------------------------------------------------------
-
-
-def _page1_summary(pdf: _PDF, stats: QAStats) -> None:
-    pdf.add_page()
-
-    # Title
-    pdf.set_font("Helvetica", style="B", size=20)
-    pdf.cell(0, 12, "Quality Assessment Report", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    pdf.set_font("Helvetica", size=9)
-    pdf.set_text_color(100, 100, 100)
-    pdf.cell(0, 5, str(stats.calibrated_dir), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    pdf.set_text_color(0, 0, 0)
-    pdf.ln(3)
-
-    # Overall status badge
-    label, (r, g, b) = _overall_status(stats)
-    pdf.set_fill_color(r, g, b)
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font("Helvetica", style="B", size=13)
-    pdf.cell(0, 10, f"  Overall status:  {label}", fill=True,
-             new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    pdf.set_text_color(0, 0, 0)
-    pdf.ln(5)
-
-    # Flight summary
-    _section_header(pdf, "Flight")
-    _kv(pdf, "Date", stats.flight_date)
-    _kv(pdf, "Calibration mode", stats.mode.value)
-    bands_present = sorted(stats.band_histograms)
-    _kv(pdf, "Bands", ", ".join(bands_present) if bands_present else "unknown")
-    _kv(pdf, "Calibrated directory", str(stats.calibrated_dir))
-    pdf.ln(3)
-
-    # Processing summary
-    _section_header(pdf, "Processing Summary")
-    _kv(pdf, "Total images processed", str(stats.n_images))
-    _kv(pdf, "Succeeded", str(stats.n_succeeded))
-    _kv(pdf, "Failed", str(stats.n_failed))
-    _kv(pdf, "DLS2 attitude-suspect", str(stats.n_attitude_suspect))
-    pdf.ln(3)
-
-    # Panel
-    _section_header(pdf, "Panel")
-    if stats.panel_certificate is not None:
-        cert = stats.panel_certificate
-        _kv(pdf, "Model / serial", cert.panel_serial)
-        _kv(pdf, "Certification date", cert.calibration_date)
-        for band in _BAND_ORDER:
-            val = cert.reflectance.get(band)
-            if val is not None:
-                _kv(pdf, f"  {band}", f"{val:.4f}")
-        n_pre  = len(stats.pre_captures)
-        n_post = len(stats.post_captures)
-        _kv(pdf, "Panel captures loaded", f"{n_pre} pre-flight, {n_post} post-flight")
-    else:
-        _kv(pdf, "Panel", "No certificate provided (DLS2-only or CLI mode)")
-    pdf.ln(3)
-
-    # Per-band outlier summary
-    _section_header(pdf, "Reflectance Plausibility  (pixels outside 0.0 - 1.0)")
-    pdf.set_font("Helvetica", style="B", size=9)
-    for w, h_txt, align in [
-        (40, "Band", "L"), (45, "Images sampled", "R"),
-        (40, "Below 0.0", "R"), (40, "Above 1.0", "R"), (30, "Status", "C"),
-    ]:
-        pdf.cell(w, 6, h_txt, border="B", new_x=XPos.RIGHT, new_y=YPos.TOP, align=align)
-    pdf.ln()
-
-    pdf.set_font("Helvetica", size=9)
-    for band in _BAND_ORDER:
-        bh = stats.band_histograms.get(band)
-        if bh is None:
-            continue
-        bad = bh.pct_below_zero + bh.pct_above_one
-        if bad > _RED_OUTLIER_PCT:
-            flag, fc = "FAIL", (220, 40, 40)
-        elif bad > _YELLOW_OUTLIER_PCT:
-            flag, fc = "WARN", (220, 150, 0)
-        else:
-            flag, fc = "PASS", (30, 160, 60)
-
-        r2, g2, b2 = _BAND_RGB[band]
-        pdf.set_text_color(r2, g2, b2)
-        pdf.cell(40, 5, band, new_x=XPos.RIGHT, new_y=YPos.TOP)
-        pdf.set_text_color(0, 0, 0)
-        pdf.cell(45, 5, str(bh.n_images_sampled), align="R",
-                 new_x=XPos.RIGHT, new_y=YPos.TOP)
-        pdf.cell(40, 5, f"{bh.pct_below_zero:.2f} %", align="R",
-                 new_x=XPos.RIGHT, new_y=YPos.TOP)
-        pdf.cell(40, 5, f"{bh.pct_above_one:.2f} %", align="R",
-                 new_x=XPos.RIGHT, new_y=YPos.TOP)
-        pdf.set_text_color(*fc)
-        pdf.cell(30, 5, flag, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        pdf.set_text_color(0, 0, 0)
-
-    pdf.ln(3)
-    pdf.set_font("Helvetica", style="I", size=8)
-    pdf.set_text_color(100, 100, 100)
-    pdf.multi_cell(
-        0, 5,
-        "Histograms on Page 2 show full distributions. "
-        "Values outside 0-1 are physically implausible for surface reflectance "
-        "and indicate potential calibration issues.",
+    pdf.text_block(
+        f"Mavic 3M flight of {_local(stats, '%d %B %Y')}", size=12, colour=_MUTED
     )
-
-
-# ---------------------------------------------------------------------------
-# Page 2 – Reflectance distributions
-# ---------------------------------------------------------------------------
-
-
-def _page2_histograms(pdf: _PDF, stats: QAStats) -> None:
-    pdf.add_page()
-    pdf.set_font("Helvetica", style="B", size=16)
-    pdf.cell(0, 12, "Reflectance Distributions", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-
-    fig = Figure(figsize=(10, 8))
-    axes = fig.subplots(2, 2)
-
-    for idx, band in enumerate(_BAND_ORDER):
-        ax = axes[idx // 2][idx % 2]
-        bh = stats.band_histograms.get(band)
-        color = _BAND_MPL[band]
-
-        if bh is None:
-            ax.text(0.5, 0.5, f"{band}\n(no data)", ha="center", va="center",
-                    transform=ax.transAxes, fontsize=11, color="gray")
-            ax.set_title(band)
-            continue
-
-        bin_centres = 0.5 * (bh.bin_edges[:-1] + bh.bin_edges[1:])
-        ax.bar(bin_centres, bh.counts, width=(bh.bin_edges[1] - bh.bin_edges[0]),
-               color=color, alpha=0.7, linewidth=0)
-
-        # Physical limits
-        ax.axvline(0.0, color="black", linewidth=1.2, linestyle="--", label="0.0 / 1.0")
-        ax.axvline(1.0, color="black", linewidth=1.2, linestyle="--")
-
-        # Mean ± 1 std
-        ax.axvline(bh.mean, color="navy", linewidth=1.5, linestyle="-",
-                   label=f"mean={bh.mean:.3f}")
-        ax.axvspan(bh.mean - bh.std, bh.mean + bh.std,
-                   alpha=0.12, color="navy", label=f"±1σ={bh.std:.3f}")
-
-        # Shade out-of-range regions
-        ax.axvspan(-0.05, 0.0, alpha=0.15, color="red")
-        ax.axvspan(1.0,  1.05, alpha=0.15, color="red")
-
-        outlier_note = (
-            f"{bh.pct_below_zero:.1f}% < 0  |  {bh.pct_above_one:.1f}% > 1"
-        )
-        ax.set_title(f"{band}", fontweight="bold", color=color, fontsize=11)
-        ax.set_xlabel("Reflectance", fontsize=8)
-        ax.set_ylabel("Pixel count (sampled)", fontsize=8)
-        ax.set_xlim(-0.05, 1.05)
-        ax.tick_params(labelsize=7)
-        ax.legend(fontsize=7, loc="upper right")
-        ax.text(0.02, 0.97, outlier_note, transform=ax.transAxes,
-                fontsize=7, va="top", color="darkred")
-
-    first_bh = next(iter(stats.band_histograms.values()), None)
-    n_sampled = first_bh.n_images_sampled if first_bh is not None else 0
-    fig.suptitle(
-        f"Based on {n_sampled} sampled images per band"
-        "  (red shading = out of physical range)",
-        fontsize=8, y=0.01,
-    )
-    fig.tight_layout(rect=(0, 0.03, 1, 1))
-
-    buf = _fig_to_bytes(fig)
-    pdf.image(buf, x=10, y=pdf.get_y(), w=190)
-    pdf.ln(140)  # approximate figure height in mm at 190 mm wide
-
-    pdf.set_font("Helvetica", style="I", size=8)
-    pdf.set_text_color(100, 100, 100)
-    pdf.multi_cell(
-        0, 5,
-        "Expected ranges for a mixed agricultural scene: "
-        "NIR 0.35-0.70 (vegetation), 0.15-0.40 (bare soil). "
-        "Red 0.02-0.12 (vegetation), 0.10-0.35 (bare soil). "
-        "Values will vary with land cover - use as a sanity guide only.",
-    )
-
-
-# ---------------------------------------------------------------------------
-# Page 3 – Panel validation
-# ---------------------------------------------------------------------------
-
-
-def _page3_panel(pdf: _PDF, stats: QAStats) -> None:
-    pdf.add_page()
-    pdf.set_font("Helvetica", style="B", size=16)
-    pdf.cell(0, 12, "Panel Correction Quality", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-
-    if not stats.panel_certificate:
-        pdf.set_font("Helvetica", style="I", size=10)
-        pdf.set_text_color(120, 120, 120)
-        pdf.multi_cell(
-            0, 6,
-            "No panel certificate was provided (DLS2-only mode or CLI mode "
-            "without --panel-config). Panel validation is not available.",
-        )
-        return
-
-    if not stats.pre_captures and not stats.post_captures:
-        pdf.set_font("Helvetica", style="I", size=10)
-        pdf.set_text_color(120, 120, 120)
-        pdf.multi_cell(0, 6, "No panel capture data available for validation.")
-        return
-
-    entries = _compute_rho_entries(stats)
-    if not entries:
-        pdf.set_font("Helvetica", style="I", size=9)
-        pdf.set_text_color(120, 120, 120)
-        pdf.multi_cell(0, 6, "Insufficient data for panel validation.")
-        return
-
-    # --- intro blurb ---
-    pdf.set_font("Helvetica", size=9)
-    pdf.set_text_color(60, 60, 60)
-    pdf.multi_cell(
-        0, 5,
-        "Rho is the multiplicative correction factor that converts DLS2-relative "
-        "reflectance to absolute surface reflectance (rho = cert / DLS2-relative). "
-        "Pre- and post-flight rho values that agree closely indicate stable "
-        "illumination across the flight and a trustworthy calibration. "
-        "Drift between them quantifies the uncertainty introduced by changing "
-        "sun angle or cloud cover; HYBRID mode interpolates rho linearly to "
-        "compensate, but large drift increases per-image uncertainty.",
-    )
-    pdf.set_text_color(0, 0, 0)
-    pdf.ln(3)
-
-    # --- Table: rho consistency ---
-    _section_header(pdf, "Rho Consistency (pre vs. post)")
-    pdf.ln(1)
-
-    col_w = [28, 22, 26, 26, 26, 26, 24]
-    hdrs  = ["Band", "Cert", "Pre rel.", "Post rel.", "Rho pre", "Rho post", "Drift"]
-    alns  = ["L",    "R",   "R",        "R",         "R",       "R",        "C"]
-    pdf.set_fill_color(190, 200, 225)
-    pdf.set_font("Helvetica", style="B", size=8)
-    for w, h_txt, align in zip(col_w, hdrs, alns, strict=True):
-        pdf.cell(w, 7, h_txt, border=1, fill=True,
-                 new_x=XPos.RIGHT, new_y=YPos.TOP, align=align)
-    pdf.ln()
-
-    pdf.set_font("Helvetica", size=8)
-    for e in entries:
-        pre_rel_s  = f"{e.pre_relative:.5f}"  if e.pre_relative  is not None else "n/a"
-        post_rel_s = f"{e.post_relative:.5f}" if e.post_relative is not None else "n/a"
-        rho_pre_s  = f"{e.rho_pre:.2f}"  if e.rho_pre  is not None else "n/a"
-        rho_post_s = f"{e.rho_post:.2f}" if e.rho_post is not None else "n/a"
-
-        if e.rho_drift_pct is None:
-            drift_s, flag, fc = "n/a", "n/a", (120, 120, 120)
-        elif e.rho_drift_pct > 10.0:
-            drift_s = f"{e.rho_drift_pct:.1f}%"
-            flag, fc = "WARN", (200, 130, 0)
-        elif e.rho_drift_pct > 5.0:
-            drift_s = f"{e.rho_drift_pct:.1f}%"
-            flag, fc = "NOTE", (80, 130, 200)
-        else:
-            drift_s = f"{e.rho_drift_pct:.1f}%"
-            flag, fc = "PASS", (30, 150, 50)
-
-        r2, g2, b2 = _BAND_RGB[e.band]
-        pdf.set_text_color(r2, g2, b2)
-        pdf.cell(col_w[0], 6, e.band, border=1,
-                 new_x=XPos.RIGHT, new_y=YPos.TOP, align="L")
-        pdf.set_text_color(0, 0, 0)
-        pdf.cell(col_w[1], 6, f"{e.cert_val:.4f}", border=1,
-                 new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-        pdf.cell(col_w[2], 6, pre_rel_s,  border=1,
-                 new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-        pdf.cell(col_w[3], 6, post_rel_s, border=1,
-                 new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-        pdf.cell(col_w[4], 6, rho_pre_s,  border=1,
-                 new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-        pdf.cell(col_w[5], 6, rho_post_s, border=1,
-                 new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-        pdf.set_text_color(*fc)
-        pdf.cell(col_w[6], 6, f"{drift_s} {flag}", border=1,
-                 new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
-        pdf.set_text_color(0, 0, 0)
-
-    pdf.ln(2)
-    pdf.set_font("Helvetica", style="I", size=8)
-    pdf.set_text_color(100, 100, 100)
-    pdf.multi_cell(
-        0, 5,
-        "Pre/post rel. = DLS2-normalised mean reflectance of panel ROI pixels "
-        "(before panel correction). Rho = cert / relative. "
-        "Drift = |rho_post - rho_pre| / rho_pre x 100%. "
-        "Thresholds: PASS < 5%  |  NOTE 5-10%  |  WARN > 10%.",
-    )
-    pdf.set_text_color(0, 0, 0)
     pdf.ln(4)
 
-    # --- Chart 1: Rho pre vs post per band ---
-    fig = Figure(figsize=(6.5, 3.5))
-    FigureCanvasAgg(fig)
-    ax = fig.add_subplot(1, 1, 1)
-
-    bands  = [e.band for e in entries]
-    x      = np.arange(len(bands))
-    width  = 0.3
-    colors = [_BAND_MPL[e.band] for e in entries]
-
-    rho_pre_vals = [
-        e.rho_pre if e.rho_pre is not None else float("nan") for e in entries
-    ]
-    rho_post_vals = [
-        e.rho_post if e.rho_post is not None else float("nan") for e in entries
-    ]
-
-    pre_post_cols = zip(x, rho_pre_vals, rho_post_vals, colors, strict=True)
-    for i, (xp, rp, ro, col) in enumerate(pre_post_cols):
-        ax.bar(xp - width / 2, rp, width,
-               label="Pre-flight"  if i == 0 else "", color=col, alpha=0.9, zorder=2)
-        ax.bar(xp + width / 2, ro, width,
-               label="Post-flight" if i == 0 else "", color=col, alpha=0.45,
-               hatch="//", edgecolor=col, zorder=2)
-
-    ax.set_xticks(x)
-    ax.set_xticklabels(bands, fontsize=9)
-    ax.set_ylabel("Rho (correction factor)", fontsize=9)
-    ax.set_title("Pre vs. Post Rho — closer bars = more stable calibration", fontsize=9)
-    ax.legend(fontsize=8)
-    ax.grid(True, axis="y", alpha=0.3)
-    fig.tight_layout()
-
-    buf = _fig_to_bytes(fig)
-    page_w = pdf.w - pdf.l_margin - pdf.r_margin
-    fig_w  = 150
-    pdf.image(buf, x=pdf.l_margin + (page_w - fig_w) / 2, y=pdf.get_y(), w=fig_w)
-    pdf.ln(82)
-
-    # --- Chart 2: overlay both distributions on the same axis ---
-    pdf.add_page()
-    _section_header(pdf, "Before vs. After: Panel Correction Effect on Reflectance")
-    pdf.ln(1)
-    pdf.set_font("Helvetica", size=8)
-    pdf.set_text_color(80, 80, 80)
-    pdf.multi_cell(
-        0, 4,
-        "Both distributions are plotted on the same reflectance axis. "
-        "Gray = DLS2-only estimate (no panel correction): all bands cluster "
-        "near zero because the DLS2 is not absolutely calibrated. "
-        "Coloured = after panel correction: reflectance shifts to physically "
-        "meaningful values where different surface types are distinguishable. "
-        "The panel correction multiplies every pixel by rho (~16-20x for this flight).",
+    level, sentence = _verdict(findings)
+    pdf.set_fill_color(*_rgb(_LEVEL_STYLE[level][1]))
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", style="B", size=13)
+    pdf.cell(
+        _WIDTH, 12, f"  {sentence}", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT
     )
-    pdf.set_text_color(0, 0, 0)
-    pdf.ln(3)
 
-    import matplotlib.ticker as _mticker
+    pdf.heading("Checks")
+    pdf.set_draw_color(*_rgb(_LINE))
+    for f in findings:
+        _finding_row(pdf, f)
 
-    fig2 = Figure(figsize=(7.2, 4.2))
-    FigureCanvasAgg(fig2)
-    n_bands = len(entries)
+    advice = [f for f in findings if f.advice]
+    if advice:
+        pdf.heading("What to do")
+        for f in advice:
+            pdf.text_block(f.subject, style="B")
+            pdf.text_block(f.advice)
+            pdf.ln(1.5)
 
-    for col_idx, e in enumerate(entries):
-        ax = fig2.add_subplot(1, n_bands, col_idx + 1)
-        bh = stats.band_histograms.get(e.band)
-        col_hex = _BAND_MPL[e.band]
-
-        avg_rho = float(np.nanmean(
-            [v for v in [e.rho_pre, e.rho_post] if v is not None]
-        ))
-
-        if bh is not None and avg_rho > 0:
-            bin_centers = (bh.bin_edges[:-1] + bh.bin_edges[1:]) / 2.0
-            # Use a consistent x-axis: 0 to the 99th-percentile of calibrated data
-            # (estimated from where histogram counts become negligible)
-            cumulative = np.cumsum(bh.counts)
-            total = cumulative[-1]
-            if total > 0:
-                idx99 = int(np.searchsorted(cumulative, 0.99 * total))
-                x_max = float(bh.bin_edges[min(idx99 + 1, len(bh.bin_edges) - 1)])
-                x_max = max(x_max, 0.05)
-            else:
-                x_max = 0.5
-
-            counts_norm = (bh.counts / float(bh.counts.max())
-                           if bh.counts.max() > 0 else bh.counts.astype(float))
-
-            # Panel-corrected: full spread
-            ax.fill_between(bin_centers, counts_norm, alpha=0.70,
-                            color=col_hex, step="mid",
-                            label="Panel-corrected")
-
-            # DLS2-only: same counts, x divided by rho → tiny spike near zero
-            dls2_centers = bin_centers / avg_rho
-            ax.fill_between(dls2_centers, counts_norm, alpha=0.80,
-                            color="dimgray", step="mid",
-                            label="DLS2-only")
-
-            ax.set_xlim(0, x_max)
-            ax.set_yticks([])
-            ax.tick_params(labelsize=6)
-            ax.xaxis.set_major_formatter(_mticker.FormatStrFormatter("%.2f"))
-            ax.xaxis.set_major_locator(_mticker.MaxNLocator(4))
-
-            # Annotate rho
-            ax.text(0.97, 0.97, f"rho≈{avg_rho:.1f}",
-                    ha="right", va="top", transform=ax.transAxes,
-                    fontsize=6, color="gray")
-        else:
-            ax.text(0.5, 0.5, "no data", ha="center", va="center",
-                    transform=ax.transAxes, fontsize=7, color="gray")
-
-        ax.set_title(e.band, fontsize=9, color=col_hex, pad=3)
-        ax.set_xlabel("Reflectance", fontsize=7)
-        if col_idx == 0:
-            ax.set_ylabel("Pixel density (normalised)", fontsize=7)
-
-        if col_idx == 0:
-            ax.legend(fontsize=6, loc="upper right", framealpha=0.8)
-
-    fig2.tight_layout(w_pad=0.6)
-
-    buf2 = _fig_to_bytes(fig2)
-    pdf.image(buf2, x=pdf.l_margin + (page_w - fig_w) / 2, y=pdf.get_y(), w=fig_w)
-    pdf.ln(88)  # 4.2/7.2 * 150mm ≈ 88mm
-
-    # --- Vegetation / soil separation ---
-    if stats.veg_soil is not None:
-        vs = stats.veg_soil
-        pdf.add_page()
-        _section_header(pdf, "Vegetation vs. Soil Spectral Profiles (NDVI separation)")
-        pdf.ln(1)
-        pdf.set_font("Helvetica", size=8)
-        pdf.set_text_color(80, 80, 80)
+    pdf.heading("This flight")
+    for key, value in _facts(stats):
+        pdf.set_font("Helvetica", size=9.5)
+        pdf.set_text_color(*_rgb(_MUTED))
+        pdf.cell(45, 5.4, key)
+        pdf.set_text_color(*_rgb(_INK))
         pdf.multi_cell(
-            0, 4,
-            f"Pixels classified using NDVI > {vs.ndvi_threshold:.2f} "
-            f"(NIR-Red)/(NIR+Red).  "
-            f"Vegetation = {vs.veg_pct:.1f}% of sampled pixels "
-            f"({vs.n_pairs_sampled} image pairs sampled).  "
-            "Error bars show ±1 standard deviation.",
+            _WIDTH - 45, 5.4, _pdf_text(value), align="L",
+            new_x=XPos.LMARGIN, new_y=YPos.NEXT,
         )
-        pdf.set_text_color(0, 0, 0)
-        pdf.ln(2)
 
-        # Summary table
-        col_w2 = [32, 28, 28, 28, 28]
-        hdrs2  = ["Band", "Veg mean", "Veg SD", "Soil mean", "Soil SD"]
-        alns2  = ["L",    "R",        "R",       "R",         "R"]
-        pdf.set_fill_color(190, 210, 190)
-        pdf.set_font("Helvetica", style="B", size=8)
-        for w, h_txt, align in zip(col_w2, hdrs2, alns2, strict=True):
-            pdf.cell(w, 7, h_txt, border=1, fill=True,
-                     new_x=XPos.RIGHT, new_y=YPos.TOP, align=align)
-        pdf.ln()
-        pdf.set_font("Helvetica", size=8)
-        for band in _BAND_ORDER:
-            vm  = vs.veg_mean.get(band,  float("nan"))
-            vs_ = vs.veg_std.get(band,   float("nan"))
-            sm  = vs.soil_mean.get(band, float("nan"))
-            ss  = vs.soil_std.get(band,  float("nan"))
-            r2, g2, b2 = _BAND_RGB[band]
-            pdf.set_text_color(r2, g2, b2)
-            pdf.cell(col_w2[0], 6, band, border=1,
-                     new_x=XPos.RIGHT, new_y=YPos.TOP, align="L")
-            pdf.set_text_color(0, 0, 0)
-            for val, w in [(vm, col_w2[1]), (vs_, col_w2[2]),
-                           (sm, col_w2[3]), (ss, col_w2[4])]:
-                s_val = f"{val:.4f}" if not np.isnan(val) else "n/a"
-                pdf.cell(w, 6, s_val, border=1,
-                         new_x=XPos.RIGHT, new_y=YPos.TOP, align="R")
-            pdf.ln()
-        pdf.ln(4)
 
-        # Spectral profile chart
-        fig3 = Figure(figsize=(6.5, 3.2))
-        FigureCanvasAgg(fig3)
-        ax3 = fig3.add_subplot(1, 1, 1)
+def _finding_row(pdf: _PDF, f: Finding) -> None:
+    top = pdf.get_y() + 1.6
+    pdf.set_y(top)
+    pdf.pill(f.level)
+    pdf.set_xy(pdf.l_margin + 27, top)
+    pdf.set_font("Helvetica", style="B", size=9.5)
+    pdf.set_text_color(*_rgb(_INK))
+    pdf.cell(46, 5.6, f.subject)
+    pdf.set_font("Helvetica", size=9.5)
+    if f.page is not None:
+        pdf.set_xy(pdf.l_margin + _WIDTH - 16, top)
+        pdf.set_text_color(*_rgb(_MUTED))
+        pdf.cell(16, 5.6, f"page {f.page}", align="R")
+        pdf.set_text_color(*_rgb(_INK))
+    pdf.set_xy(pdf.l_margin + 73, top)
+    pdf.multi_cell(
+        _WIDTH - 90, 5.6, f.text, align="L", new_x=XPos.LMARGIN, new_y=YPos.NEXT
+    )
+    y = pdf.get_y() + 1.6
+    pdf.line(pdf.l_margin, y, pdf.l_margin + _WIDTH, y)
+    pdf.set_y(y)
 
-        x3     = np.arange(len(_BAND_ORDER))
-        width3 = 0.32
-        veg_means  = [vs.veg_mean.get(b,  float("nan")) for b in _BAND_ORDER]
-        veg_stds   = [vs.veg_std.get(b,   float("nan")) for b in _BAND_ORDER]
-        soil_means = [vs.soil_mean.get(b, float("nan")) for b in _BAND_ORDER]
-        soil_stds  = [vs.soil_std.get(b,  float("nan")) for b in _BAND_ORDER]
 
-        ax3.bar(x3 - width3 / 2, veg_means, width3,
-                yerr=veg_stds, capsize=3,
-                color="#2ca02c", alpha=0.85, label="Vegetation", zorder=2)
-        ax3.bar(x3 + width3 / 2, soil_means, width3,
-                yerr=soil_stds, capsize=3,
-                color="#8c6d3f", alpha=0.75, label="Bare soil", zorder=2)
+def _local(stats: QAStats, form: str) -> str:
+    assert stats.start is not None
+    return stats.start.astimezone().strftime(form)
 
-        ax3.set_xticks(x3)
-        ax3.set_xticklabels(_BAND_ORDER, fontsize=9)
-        ax3.set_ylabel("Mean reflectance", fontsize=9)
-        ax3.set_title(
-            f"Spectral profiles — vegetation (NDVI>{vs.ndvi_threshold:.2f}) "
-            f"vs. bare soil",
-            fontsize=9,
+
+def _facts(stats: QAStats) -> list[tuple[str, str]]:
+    photos = stats.flight.photos
+    end = photos[-1].time.astimezone().strftime("%H:%M")
+    length = stats.minutes(photos[-1].time)
+    per_band = Counter(p.band for p in photos)
+    formats = {
+        "float32": "Float32",
+        "uint16": "UInt16 (reflectance = value / 65535)",
+    }
+    modes = {
+        CalibrationMode.HYBRID: "Panel and sun sensor (hybrid)",
+        CalibrationMode.PANEL_ONLY: "Panel only",
+        CalibrationMode.DLS_ONLY: "Sun sensor only (relative values)",
+    }
+    facts = [
+        (
+            "Time",
+            f"{_local(stats, '%H:%M')} to {end}, {length:.0f} minutes "
+            "(clock of the computer that made this report)",
+        ),
+        ("Photos", ", ".join(f"{b} {per_band[b]}" for b in BAND_ORDER if per_band[b])),
+        ("Height", f"{np.median([p.height for p in photos]):.0f} m above take-off"),
+        ("Calibration", modes[stats.mode]),
+        ("Files read", ", ".join(sorted({formats.get(p.dtype, p.dtype)
+                                         for p in photos}))),
+    ]
+    if stats.certificate is not None and stats.absolute:
+        issued = stats.certificate.calibration_date
+        late = " (after this flight)" if issued > _local(stats, "%Y-%m-%d") else ""
+        facts.append(
+            (
+                "Panel",
+                f"{stats.certificate.panel_serial}, certificate dated {issued}{late}",
+            )
         )
-        ax3.legend(fontsize=8)
-        ax3.grid(True, axis="y", alpha=0.3)
-        ax3.set_ylim(bottom=0)
-        fig3.tight_layout()
+    facts.append(("Folder", str(stats.calibrated_dir)))
+    return facts
 
-        buf3 = _fig_to_bytes(fig3)
-        pdf.image(buf3, x=pdf.l_margin + (page_w - fig_w) / 2, y=pdf.get_y(), w=fig_w)
-        pdf.ln(68)  # 3.2/6.5 * 150mm ≈ 74mm, slight padding
 
+# ---------------------------------------------------------------------------
+# Page 2: panel
+# ---------------------------------------------------------------------------
+
+
+def _page_panel(pdf: _PDF, stats: QAStats, finding: Finding) -> None:
+    pdf.topic("Reflectance panel", finding)
+    if not stats.panel:
+        if stats.absolute:
+            pdf.text_block(
+                "To fill this page in, make the report with the panel certificate and "
+                "both panel folders."
+            )
+        return
+    pdf.text_block(
+        "The panel factor turns the camera's relative reading into reflectance: "
+        "factor = certificate reflectance / panel reading. It is measured before and "
+        "after the flight, and each photo gets a value in between according to its "
+        "time. The size of the factor means nothing by itself. What matters is how "
+        "much it changed."
+    )
+    pdf.ln(3)
+    pdf.rows(
+        ["Band", "Certificate reflectance", "Factor before", "Factor after", "Change"],
+        [
+            [
+                p.band,
+                _num(p.certificate, 4),
+                _num(p.before, 2),
+                _num(p.after, 2),
+                "-" if p.change_pct is None else f"{p.change_pct:+.1f}%",
+            ]
+            for p in stats.panel
+        ],
+        [36, 42, 34, 34, 34],
+    )
+    changed = [p for p in stats.panel if p.change_pct is not None]
+    if changed:
+        pdf.heading("Change in the panel factor, before to after")
+        pdf.figure(_draw_panel(changed))
+        pdf.text_block(
+            f"Dashed lines: {_PANEL_NOTE_PCT:.0f}% is worth noting, "
+            f"{_PANEL_CHECK_PCT:.0f}% needs checking. A change in all bands together "
+            "points to light, shadow or a tilted drone at the panel. A change in one "
+            "band points to that band's outline.",
+            size=8.5,
+            colour=_MUTED,
+        )
+
+
+def _draw_panel(changes: Sequence[PanelChange]) -> Figure:
+    fig, axes = _figure(2.3, 1, 1)
+    ax = axes[0, 0]
+    values = [p.change_pct or 0.0 for p in changes]
+    y = np.arange(len(changes))[::-1]
+    ax.barh(y, values, height=0.5, color=[_BAND_COLOURS[p.band] for p in changes])
+    for yi, v in zip(y, values, strict=True):
+        ax.annotate(
+            f"{v:+.1f}%", (v, yi), xytext=(4 if v >= 0 else -4, 0),
+            textcoords="offset points", va="center",
+            ha="left" if v >= 0 else "right", fontsize=8.5, color=_INK,
+            bbox={"facecolor": "white", "edgecolor": "none", "pad": 1},
+        )
+    limit = max(12.0, 1.25 * max(abs(v) for v in values))
+    for mark in (_PANEL_NOTE_PCT, _PANEL_CHECK_PCT):
+        for x in (-mark, mark):
+            ax.axvline(x, color=_MUTED, linewidth=0.8, linestyle=(0, (4, 3)), zorder=0)
+    ax.axvline(0, color=_INK, linewidth=0.8)
+    ax.set_xlim(-limit, limit)
+    ax.set_ylim(-0.6, len(changes) - 0.4)
+    ax.set_yticks(y, [p.band for p in changes])
+    ax.set_xlabel("Change in panel factor (%)")
+    _style(ax)
+    ax.tick_params(axis="y", labelsize=9, labelcolor=_INK)
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Page 3: spatial consistency
+# ---------------------------------------------------------------------------
+
+
+def _page_spatial(pdf: _PDF, stats: QAStats, finding: Finding) -> None:
+    pdf.topic("Spatial consistency", finding)
+    pdf.text_block(
+        "Does the same ground get the same reflectance in every photo that shows it? "
+        "Neighbouring photos overlap, so each photo is compared with its neighbours "
+        "over the ground they share."
+    )
+    pdf.ln(2)
+    if stats.overlaps:
+        pdf.rows(
+            ["Band", "Photos", "Typical difference", "as %", "95% are within",
+             f"Photos off by > {TOLERANCE:.2f}"],
+            [
+                [
+                    b,
+                    str(o.n_photos),
+                    _num(o.typical),
+                    _pct_of(o.typical, o.level),
+                    _num(o.within_95),
+                    str(_n_odd(o)) if stats.absolute else "-",
+                ]
+                for b, o in stats.overlaps.items()
+            ],
+            [26, 20, 36, 22, 34, 42],
+        )
+        pdf.heading("Each photo compared with its neighbours")
+        pdf.figure(_draw_maps(stats))
+        pdf.text_block(
+            "Each dot is a photo, seen from above with north up. Stripes along the "
+            "flight lines mean that the light changed or that plants look different "
+            "from the other direction. A patch of one colour is often cloud shadow.",
+            size=8.5,
+            colour=_MUTED,
+        )
+        names = _odd_names(stats)
+        if names:
+            pdf.text_block(f"Stand out most: {names}", size=8.5, colour=_MUTED)
+    if stats.frames:
+        pdf.heading("The average photo: is it even from centre to corner?")
+        pdf.figure(_draw_frames(stats.frames))
+        pdf.text_block(
+            "All photos of a band averaged. Straight stripes are crop rows or plots "
+            "that line up with the flight lines. Rings or dark corners are "
+            "vignetting that was not fully corrected (DJI Eq. 7-8). "
+            "A smooth slope from one side to the other is normal sun-angle effect. "
+            "This part has no pass limit.",
+            size=8.5,
+            colour=_MUTED,
+        )
+
+
+def _odd_names(stats: QAStats, most: int = 3) -> str:
+    """File names of the photos furthest from their neighbours, worst first."""
+    if not stats.absolute:
+        return ""
+    odd = [
+        (abs(float(offset)), photo.name)
+        for band, overlaps in stats.overlaps.items()
+        for photo, offset in zip(
+            stats.used[band], overlaps.photo_offsets(), strict=True
+        )
+        if abs(offset) > TOLERANCE
+    ]
+    return ", ".join(_pdf_text(name) for _, name in sorted(odd, reverse=True)[:most])
+
+
+def _map_limit(stats: QAStats, overlaps: Overlaps) -> float:
+    return 2 * TOLERANCE if stats.absolute else max(0.2 * overlaps.level, 1e-6)
+
+
+def _draw_maps(stats: QAStats) -> Figure:
+    bands = list(stats.overlaps)
+    every = [p for b in bands for p in stats.used[b]]
+    east, north = [p.east for p in every], [p.north for p in every]
+    pad = 0.05 * max(np.ptp(east), np.ptp(north), 20.0)
+    wide = np.ptp(east) + 2 * pad
+    high = np.ptp(north) + 2 * pad
+    cols = min(len(bands), 2)
+    rows = math.ceil(len(bands) / cols)
+    fig, axes = _figure(2.1 * rows, rows, cols, sharex=True, sharey=True)
+    for ax in axes.flat[len(bands) :]:
+        ax.set_visible(False)
+    image = None
+    for ax, band in zip(axes.flat, bands, strict=False):
+        overlaps, photos = stats.overlaps[band], stats.used[band]
+        offsets = overlaps.photo_offsets()
+        known = np.isfinite(offsets)
+        x = np.array([p.east for p in photos])
+        y = np.array([p.north for p in photos])
+        size = float(np.clip(2500 / len(photos), 3, 26))
+        ax.scatter(x[~known], y[~known], s=size, facecolors="none",
+                   edgecolors=_MUTED, linewidths=0.5)
+        limit = _map_limit(stats, overlaps)
+        image = ax.scatter(
+            x[known], y[known], c=offsets[known] / limit, s=size, cmap=_DIVERGING,
+            vmin=-1, vmax=1, edgecolors="#8b98a3", linewidths=0.25,
+        )
+        _style(ax, band)
+        ax.set_aspect("equal")
+        ax.set_xlim(min(east) - pad, min(east) - pad + wide)
+        ax.set_ylim(min(north) - pad, min(north) - pad + high)
+        ax.locator_params(nbins=5)
+    for ax in axes[-1]:
+        ax.set_xlabel("metres east")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("metres north")
+    assert image is not None
+    bar = fig.colorbar(image, ax=axes, shrink=0.8, aspect=18, pad=0.01)
+    marks = [-1.0, -0.5, 0.0, 0.5, 1.0]
+    bar.set_ticks(marks)
+    if stats.absolute:
+        bar.set_ticklabels([f"{2 * TOLERANCE * m:+.2f}" if m else "0" for m in marks])
+        bar.set_label("brighter (+) or darker (-)\nin reflectance", fontsize=8,
+                      color=_MUTED)
+    else:
+        bar.set_ticklabels([f"{20 * m:+.0f}%" if m else "0" for m in marks])
+        bar.set_label("brighter (+) or darker (-)", fontsize=8, color=_MUTED)
+    bar.ax.tick_params(labelsize=7.5, colors=_MUTED, length=2)
+    bar.outline.set_visible(False)
+    return fig
+
+
+def _draw_frames(frames: dict[str, Frame]) -> Figure:
+    fig, axes = _figure(1.55, 1, len(frames))
+    limit = max(
+        5.0, *(float(np.nanpercentile(np.abs(f.blocks), 99)) for f in frames.values())
+    )
+    image = None
+    for ax, (band, frame) in zip(axes[0], frames.items(), strict=True):
+        image = ax.imshow(frame.blocks, cmap=_DIVERGING, vmin=-limit, vmax=limit)
+        ax.set_title(band, fontsize=9, fontweight="bold", color=_INK, loc="left")
+        ax.set_xlabel(f"corners {_signed(frame.corner_pct)}%", fontsize=8, color=_INK)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_color(_LINE)
+    assert image is not None
+    bar = fig.colorbar(image, ax=axes, shrink=0.85, aspect=12, pad=0.01)
+    bar.set_label("% from average", fontsize=8, color=_MUTED)
+    bar.ax.tick_params(labelsize=7.5, colors=_MUTED, length=2)
+    bar.outline.set_visible(False)
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Page 4: temporal consistency
+# ---------------------------------------------------------------------------
+
+
+def _page_temporal(pdf: _PDF, stats: QAStats, finding: Finding) -> None:
+    pdf.topic("Temporal consistency", finding)
+    pdf.text_block(
+        "Did the result stay the same from the first photo to the last? Neighbouring "
+        "flight lines show the same ground some minutes apart. If the calibration "
+        "followed the light, the ground keeps the same reflectance. This page covers "
+        "this flight only, not other dates."
+    )
+    pdf.ln(2)
+    light = _sunlight(stats)
+    if stats.overlaps:
+        pdf.rows(
+            ["Band", "Typical difference on later line", "Drift over flight",
+             "as %", "Sunlight range"],
+            [
+                [
+                    b,
+                    _num(o.revisit_typical),
+                    _drift(o),
+                    _pct_of(o.drift, o.level, sign=True),
+                    f"{np.ptp(light[b][1]):.0f}%" if b in light else "-",
+                ]
+                for b, o in stats.overlaps.items()
+            ],
+            [26, 56, 36, 24, 38],
+        )
+
+    revisited = {b: o for b, o in stats.overlaps.items() if o.revisits.any()}
+    if revisited:
+        pdf.heading("The same ground, photographed again later")
+        pdf.figure(_draw_revisits(stats, revisited))
+        note = (
+            f"The grey band is the project's {TOLERANCE:.2f} limit for unchanged "
+            "ground. "
+            if stats.absolute
+            else ""
+        )
+        pdf.text_block(
+            "Each dot compares two photos of the same ground from different flight "
+            f"lines. {note}The line is the middle value; if it moves steadily away "
+            "from zero, the result drifted. A steady change from line to line is taken "
+            "as an effect of viewing angle or flight direction and is left out here "
+            "and in the drift. The first column of the table still includes it.",
+            size=8.5,
+            colour=_MUTED,
+        )
+    if light:
+        pdf.heading("Sunlight measured by the drone")
+        pdf.figure(_draw_series(stats, light, "% of flight median"))
+        pdf.text_block(
+            "Irregular dips are usually clouds. Regular steps that follow the flight "
+            "lines come from the drone leaning, not from the light. "
+            + (
+                "Panel-only mode does not correct for them, so any change here goes "
+                "straight into the result."
+                if stats.mode is CalibrationMode.PANEL_ONLY
+                else "The calibration divides by this reading (DJI Eq. 4), so changes "
+                "in the light should not show up in the chart above."
+            ),
+            size=8.5,
+            colour=_MUTED,
+        )
+    factors = _factor_series(stats)
+    if factors:
+        pdf.heading("Panel factor used for each photo")
+        pdf.figure(_draw_series(stats, factors, "% change", panels=True))
+        pdf.text_block(
+            "A straight line between the panel readings before and after the flight. "
+            "Nothing is measured in between, so it cannot follow a sudden change.",
+            size=8.5,
+            colour=_MUTED,
+        )
+
+
+_Series = dict[str, tuple[np.ndarray, np.ndarray]]
+
+
+def _sunlight(stats: QAStats) -> _Series:
+    series = {}
+    for band in BAND_ORDER:
+        photos = [p for p in stats.flight.of_band(band) if p.irradiance > 0]
+        if len(photos) < 2:
+            continue
+        value = np.array([p.irradiance for p in photos])
+        minutes = np.array([stats.minutes(p.time) for p in photos])
+        series[band] = (minutes, 100.0 * value / np.median(value))
+    return series
+
+
+def _factor_series(stats: QAStats) -> _Series:
+    """Percent change of the panel factor since the panel photo or first photo."""
+    if not stats.absolute:
+        return {}
+    before = {p.band: p.before for p in stats.panel}
+    series = {}
+    for band in BAND_ORDER:
+        points = [
+            (stats.minutes(p.time), p.rho)
+            for p in stats.flight.of_band(band)
+            if p.rho is not None
+        ]
+        if len(points) < 2:
+            continue
+        t, rho = np.array(points).T
+        series[band] = (t, 100.0 * (rho / (before.get(band) or rho[0]) - 1.0))
+    return series
+
+
+def _draw_revisits(stats: QAStats, overlaps: dict[str, Overlaps]) -> Figure:
+    fig, axes = _figure(1.95, 1, len(overlaps), sharex=True, sharey=stats.absolute)
+    rng = np.random.default_rng(0)
+    for ax, (band, o) in zip(axes[0], overlaps.items(), strict=True):
+        use = o.revisits
+        gap, diff = o.gap_s[use] / 60.0, o.adjusted
+        limit = _map_limit(stats, o)
+        if stats.absolute:
+            ax.axhspan(-TOLERANCE, TOLERANCE, color="#e9eef2", linewidth=0, zorder=0)
+        ax.axhline(0, color=_MUTED, linewidth=0.7)
+        shown = rng.permutation(gap.size)[:1500]
+        ax.scatter(gap[shown], np.clip(diff[shown], -limit, limit), s=3, alpha=0.35,
+                   color=_BAND_COLOURS[band], linewidths=0)
+        middle = _binned_median(gap, diff)
+        ax.plot(*middle, color=_INK, linewidth=1.6)
+        ax.set_ylim(-1.05 * limit, 1.05 * limit)
+        ax.set_xlim(left=0)
+        ax.set_xlabel("minutes between photos")
+        _style(ax, band)
+    axes[0, 0].set_ylabel("later minus earlier\n(reflectance)")
+    return fig
+
+
+def _binned_median(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Median of y in up to 8 groups of equal size along x."""
+    order = np.argsort(x)
+    groups = np.array_split(order, max(1, min(8, x.size // 10)))
+    return (
+        np.array([np.median(x[g]) for g in groups]),
+        np.array([np.median(y[g]) for g in groups]),
+    )
+
+
+def _draw_series(
+    stats: QAStats, series: _Series, label: str, *, panels: bool = False
+) -> Figure:
+    fig, axes = _figure(1.5, 1, len(series), sharex=True, sharey=True)
+    changes = {p.band: p.change_pct for p in stats.panel}
+    for ax, (band, (t, value)) in zip(axes[0], series.items(), strict=True):
+        ax.plot(t, value, color=_BAND_COLOURS[band], linewidth=1.4)
+        if panels and band in stats.pre and band in stats.post:
+            ends = [stats.minutes(c[band].capture_time) for c in (stats.pre,
+                                                                  stats.post)]
+            change = changes.get(band)
+            if change is not None:
+                ax.plot(ends, [0.0, change], "o", color=_INK, markersize=4)
+        ax.margins(x=0.08, y=0.12)
+        ax.grid(axis="y", color=_LINE, linewidth=0.6)
+        ax.set_xlabel("minutes into flight")
+        _style(ax, band)
+    axes[0, 0].set_ylabel(label)
+    low, high = axes[0, 0].get_ylim()
+    if high - low < 4:  # do not blow up a steady line until it looks dramatic
+        middle = (high + low) / 2
+        axes[0, 0].set_ylim(middle - 2, middle + 2)
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Page 5: reflectance values
+# ---------------------------------------------------------------------------
+
+
+def _page_values(pdf: _PDF, stats: QAStats, finding: Finding) -> None:
+    pdf.topic("Reflectance values", finding)
+    values = {b: v for b, v in stats.flight.values.items() if v.pixels.n}
+    values = {b: values[b] for b in BAND_ORDER if b in values}
+    if not values:
+        return
+    uint16 = any(p.dtype == "uint16" for p in stats.flight.photos)
+    pdf.rows(
+        ["Band", "Photos sampled", "Mean", "Spread (SD)", "Below 0",
+         "At or above 1" if uint16 else "Above 1"],
+        [
+            [
+                b,
+                str(v.n_photos),
+                _num(v.pixels.mean),
+                _num(v.pixels.std),
+                f"{v.pct_below:.2f}%",
+                f"{v.pct_above:.2f}%",
+            ]
+            for b, v in values.items()
+        ],
+        [30, 34, 26, 30, 28, 32],
+    )
+    pdf.heading("How the pixels are distributed")
+    pdf.figure(_draw_histograms(stats))
+
+    cover = stats.flight.cover
+    if cover.n_captures and cover.plants["NIR"].n + cover.other["NIR"].n:
+        pdf.heading("Plants and other ground")
+        bands = [b for b in BAND_ORDER if cover.plants[b].n or cover.other[b].n]
+        pdf.rows(
+            ["Band", "Plants, mean", "SD", "Other ground, mean", "SD"],
+            [
+                [
+                    b,
+                    _num(cover.plants[b].mean),
+                    _num(cover.plants[b].std),
+                    _num(cover.other[b].mean),
+                    _num(cover.other[b].std),
+                ]
+                for b in bands
+            ],
+            [36, 36, 30, 48, 30],
+        )
+        text = (
+            f"Plants are pixels with NDVI above {NDVI_THRESHOLD:.2f}: "
+            f"{cover.plant_pct:.0f}% of the {cover.n_captures} captures sampled. "
+            "The rest is soil, gravel, residue and anything else. The bands are not "
+            "aligned to each other yet, so edges are mixed."
+        )
+        if stats.absolute:
+            text += (
+                " As a rough guide, plants are about 0.4-0.7 in NIR and 0.05-0.15 "
+                "in Red, and bare soil is about 0.20-0.35 in all bands. These ranges "
+                "are not part of the checks."
+            )
+        pdf.text_block(text, size=8.5, colour=_MUTED)
+
+
+def _draw_histograms(stats: QAStats) -> Figure:
+    values = stats.flight.values
+    bands = [b for b in BAND_ORDER if b in values]
+    # Common horizontal scale that ends where the brightest band runs out.
+    top = 0.05
+    for b in bands:
+        v = values[b]
+        share = np.cumsum(v.counts) / max(v.counts.sum(), 1)
+        last = int(np.searchsorted(share, 0.995)) + 1
+        top = max(top, float(v.edges[min(last, v.edges.size - 1)]))
+    fig, axes = _figure(2.0, 1, len(bands), sharex=True)
+    for ax, band in zip(axes[0], bands, strict=True):
+        v = values[band]
+        ax.stairs(100.0 * v.counts / max(v.counts.sum(), 1), v.edges, fill=True,
+                  color=_BAND_COLOURS[band], alpha=0.85)
+        ax.axvline(v.pixels.mean, color=_INK, linewidth=1.2)
+        ax.annotate(f"mean {v.pixels.mean:.3f}", (v.pixels.mean, 1.0),
+                    xycoords=("data", "axes fraction"), xytext=(3, -8),
+                    textcoords="offset points", fontsize=7.5, color=_INK)
+        ax.set_xlim(0, top)
+        ax.set_ylim(0, ax.get_ylim()[1] * 1.15)
+        ax.set_xlabel("reflectance")
+        _style(ax, band)
+    axes[0, 0].set_ylabel("% of pixels")
+    return fig
 
 
 # ---------------------------------------------------------------------------
@@ -1057,27 +1240,29 @@ def generate_qa_report(
     post_captures: dict[str, PanelCapture] | None = None,
     mode: CalibrationMode = CalibrationMode.HYBRID,
     sample_every: int = 5,
+    n_failed: int = 0,
 ) -> Path:
-    """Generate a QA PDF report for a calibration run.
+    """Write the quality report for a folder of calibrated photos.
 
     Args:
-        calibrated_dir: Directory of *_REFL.TIF files to analyse.
+        calibrated_dir: Folder of *_REFL.TIF files, Float32 or UInt16.
         output_path:    Where to write the PDF.
-        results:        Optional CalibrationResult objects from the run.
-                        If omitted, stats are inferred from the TIFFs on disk.
+        results:        Results of the run. If given, only its files are reported.
         panel_certificate: Panel certificate used during calibration.
         pre_captures:   Pre-flight panel captures keyed by band name.
         post_captures:  Post-flight panel captures keyed by band name.
-        mode:           CalibrationMode used.
-        sample_every:   Sample every N-th TIFF per band for histograms.
+        mode:           Used only for files that do not record their own mode.
+        sample_every:   Use every N-th capture for the pixel distributions. The
+                        consistency pages always use all photos.
+        n_failed:       Photos that failed and so have no entry in ``results``.
 
-    Returns:
-        Path to the written PDF.
+    Raises:
+        FileNotFoundError: no such folder, or no calibrated photos in it.
     """
     if not calibrated_dir.is_dir():
         raise FileNotFoundError(f"Calibrated directory not found: {calibrated_dir}")
 
-    log.info("Building QA statistics from %s …", calibrated_dir)
+    log.info("Reading calibrated photos in %s", calibrated_dir)
     stats = _build_stats(
         calibrated_dir,
         results=results,
@@ -1086,33 +1271,22 @@ def generate_qa_report(
         post_captures=post_captures or {},
         mode=mode,
         sample_every=sample_every,
+        n_failed=n_failed,
     )
+    findings = _findings(stats)
+    by_page = {f.page: f for f in findings if f.page is not None}
 
-    log.info("Rendering PDF …")
-    pdf = _PDF(orientation="P", unit="mm", format="A4")
-    pdf.set_auto_page_break(auto=True, margin=18)
-    pdf.set_margins(left=15, top=15, right=15)
-
-    _page1_summary(pdf, stats)
-    _page2_histograms(pdf, stats)
-    _page3_panel(pdf, stats)
-
-    _placeholder_page(
-        pdf,
-        "Spatial Coverage  (Page 4)",
-        "Thumbnail grid showing every Nth calibrated image, colour-coded by band.\n"
-        "Will flag images with unusually high or low mean reflectance.\n\n"
-        "Not yet implemented - planned for a future release.",
+    pdf = _PDF(
+        f"Calibration quality report, {_local(stats, '%Y-%m-%d')}. "
+        f"m3m-radcal {_VERSION}, made {datetime.now().astimezone():%Y-%m-%d %H:%M}"
     )
-    _placeholder_page(
-        pdf,
-        "Temporal Consistency  (Page 5)",
-        "If panel captures span a significant time window, plots rho over time "
-        "to detect illumination drift or sudden changes.\n\n"
-        "Not yet implemented - planned for a future release.",
-    )
+    _page_summary(pdf, stats, findings)
+    _page_panel(pdf, stats, by_page[_PANEL_PAGE])
+    _page_spatial(pdf, stats, by_page[_SPATIAL_PAGE])
+    _page_temporal(pdf, stats, by_page[_TEMPORAL_PAGE])
+    _page_values(pdf, stats, by_page[_VALUES_PAGE])
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     pdf.output(str(output_path))
-    log.info("QA report written: %s", output_path)
+    log.info("Quality report written: %s", output_path)
     return output_path
