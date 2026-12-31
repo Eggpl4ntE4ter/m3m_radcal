@@ -8,21 +8,24 @@
 
 ---
 
+`X.Y.Z` stands for the new version, e.g. `0.2.0`.
+
+---
+
 ## Step 1 — Bump the version
 
 Update the version string in two places:
 
 ```
-pyproject.toml          version = "0.1.1"
-src/m3m_radcal/__init__.py   _VERSION = "0.1.1"  (if present)
-installer.iss           #define AppVersion "0.1.1"
+pyproject.toml          version = "X.Y.Z"
+installer.iss           #define AppVersion "X.Y.Z"
 ```
 
 Commit:
 
 ```
-git add pyproject.toml src/m3m_radcal/__init__.py installer.iss
-git commit -m "Bump version to 0.1.1"
+git add pyproject.toml installer.iss
+git commit -m "Bump version to X.Y.Z"
 git push origin main
 ```
 
@@ -68,19 +71,19 @@ Minimum: test on your build machine **and** on one machine without Python.
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Output: `installer_output\M3M_RadCal_Setup_v0.1.1.exe`
+Output: `installer_output\M3M_RadCal_Setup_vX.Y.Z.exe`
 
 ---
 
 ## Step 6 — Create the GitHub Release
 
 1. Go to <https://github.com/Eggpl4ntE4ter/m3m_radcal/releases/new>
-2. **Tag**: `v0.1.1`  (creates tag on `main` at the current commit)
-3. **Title**: `M3M RadCal v0.1.1`
+2. **Tag**: `vX.Y.Z`  (creates tag on `main` at the current commit)
+3. **Title**: `M3M RadCal vX.Y.Z`
 4. **Description**: paste release notes (key changes, bug fixes)
 5. **Attach files**:
    - `dist\M3M_RadCal.exe` — portable executable
-   - `installer_output\M3M_RadCal_Setup_v0.1.1.exe` — installer (if built)
+   - `installer_output\M3M_RadCal_Setup_vX.Y.Z.exe` — installer (if built)
 6. Check **Set as latest release**
 7. Click **Publish release**
 
@@ -103,9 +106,7 @@ The executable will trigger Windows SmartScreen on first run because it is not
 signed with a code-signing certificate. For internal distribution to colleagues
 this is acceptable — they click **More info → Run anyway**.
 
-For broader distribution, a certificate from DigiCert or Sectigo costs
-~$300–500/year and eliminates the SmartScreen warning. It also prevents some
-corporate antivirus products from blocking the exe.
+For broader distribution, consider signing it with a code-signing certificate.
 
 If you ever add CI/CD (GitHub Actions), the build workflow can sign automatically
 using a certificate stored as a GitHub secret.

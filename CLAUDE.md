@@ -23,7 +23,7 @@ The full specification is in `docs/SPEC.md`. Read it before making non-trivial c
 ## Environment
 
 - Python: 3.12+
-- Dependency manager: `uv` (preferred) or `pip` + `requirements.txt`.
+- Dependency manager: `uv` (preferred) or `pip`; dependencies are in `pyproject.toml` (`pip install -e ".[dev,aruco]"`).
 - Linting/formatting: `ruff` (with `--select=ALL` minus the noisy ones).
 - Type checking: `mypy --strict` for `src/`, regular `mypy` for tests.
 - Testing: `pytest` with `pytest-cov`. Aim for >80% coverage on calibration math; lower on CLI/IO is fine.

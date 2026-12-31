@@ -302,8 +302,8 @@ def _interactive_roi(
 # Auto ROI detection (ArUco marker; brightness only suggests a starting outline)
 # ---------------------------------------------------------------------------
 
-# Sentera panel uses a 6×6 ArUco grid marker (cv2.aruco.DICT_6X6_100);
-# confirmed by detect_panel_marker.py.
+# Sentera panel uses a 6×6 ArUco grid marker (cv2.aruco.DICT_6X6_100).
+# scripts/visualize_panel_roi.py draws what is detected on a photo.
 
 
 def _to_uint8(raw: np.ndarray) -> np.ndarray:

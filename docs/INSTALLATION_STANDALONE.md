@@ -2,6 +2,9 @@
 
 **No Python installation required.**
 
+No release has been published on GitHub yet. Until one is, get the files from whoever
+built them, or build them with `build_exe.bat` (see the [README](../README.md)).
+
 ---
 
 ## Option 1: Portable Executable (recommended for quick use)
@@ -49,14 +52,11 @@ or use the Start Menu uninstaller.
 
 **"Windows protected your PC" SmartScreen warning**
 
-This appears because the `.exe` is not digitally code-signed (signing
-certificates cost ~$300/year). It does not mean the file is malicious.
+This appears because the `.exe` is not digitally code-signed.
 
 - Click **More info** → **Run anyway**
 
-If you're deploying to colleagues who cannot click through the warning, the
-Inno Setup installer (`M3M_RadCal_Setup_v*.exe`) will bypass SmartScreen on
-most corporate machines because it's recognised as an installer.
+The installer is not signed either, so it can show the same warning.
 
 **Application does not start**
 
@@ -99,21 +99,22 @@ Each numbered step shows whether it is done and what it still needs.
 5. **Calibrate**: under "Save photos as", choose "UInt16, for WebODM" (WebODM in Docker also reads Float32), "Float32, for analysis in other software", or "Both". The upload folder is shown when it finishes.
 
 6. **Quality report** — written automatically when "Write a quality report" is ticked. The PDF is saved in your output folder containing:
-   - Reflectance histograms per band
-   - Panel correction quality (rho consistency between pre- and post-flight)
-   - Before/after distributions showing the effect of panel correction
-   - Vegetation vs. soil spectral profiles (NDVI-separated)
+   - A summary of all checks and what to do about them
+   - The panel before and after the flight
+   - Whether overlapping photos agree
+   - Whether the flight drifted over time
+   - Reflectance values per band, and plants compared with other ground
 
-7. **Sort for WebODM** — run `sort_for_odmt.bat` (copy from a previous flight or generate one) to separate NIR/RE/R images from Green images into separate folders before uploading to WebODM.
+7. **Sort for WebODM** — run `sort_for_odmt.bat` (not part of this repository; copy it from a previous flight) to separate NIR/RE/R images from Green images into separate folders before uploading to WebODM.
 
 ---
 
 ## Python users (pip install)
 
-If you have Python 3.12+ and prefer a pip install:
+The package is not on PyPI. With Python 3.12+, install it from GitHub:
 
 ```
-pip install m3m-radcal
+pip install "m3m-radcal[aruco] @ git+https://github.com/Eggpl4ntE4ter/m3m_radcal"
 m3m-radcal gui
 ```
 

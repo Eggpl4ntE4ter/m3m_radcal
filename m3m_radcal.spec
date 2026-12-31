@@ -55,7 +55,7 @@ a = Analysis(
     ["_main.py"],
     pathex=["src"],
     binaries=[
-        ("exiftool.exe", "."),  # bundled exiftool; runtime hook adds . to PATH
+        ("exiftool.exe", "."),  # bundled exiftool; _main.py adds . to PATH
     ] + rasterio_binaries + gradio_binaries + httpx_binaries + safehttpx_binaries + groovy_binaries + uvicorn_binaries + cv2_binaries,
     datas=[
         ("src/m3m_radcal", "m3m_radcal"),
@@ -104,9 +104,9 @@ a = Analysis(
         "cv2",
         "cv2.aruco",
     ] + gradio_hiddenimports + rasterio_hiddenimports + httpx_hiddenimports + safehttpx_hiddenimports + groovy_hiddenimports + uvicorn_hiddenimports + cv2_hiddenimports,
-    hookspath=["installer"],
+    hookspath=[],
     hooksconfig={},
-    runtime_hooks=["installer/runtime_hook.py"],
+    runtime_hooks=[],
     excludes=[
         "pytest",
         "pytest_cov",

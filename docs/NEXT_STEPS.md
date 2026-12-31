@@ -3,12 +3,10 @@
 ## Immediate (remaining 5 flight timings)
 
 - [ ] Process each timing through the full pipeline:
-  1. `m3m-radcal extract-panel-roi` for pre/post panel images
-  2. `m3m-radcal calibrate` with the Sentera panel YAML
-  3. `m3m-radcal export-uint16` (native Windows WebODM only)
-  4. Run `sort_for_odmt.bat`, verify no Green in `2_NIR_RE_R\`
-  5. Upload to WebODM, set `radiometric-calibration: none`
-  6. `m3m-radcal fix-band-order` if needed to separate bands
+  1. Calibrate in the app (outlines the panel, writes the UInt16 WebODM copies and the quality report)
+  2. Run `sort_for_odmt.bat`, verify no Green in `2_NIR_RE_R\`
+  3. Upload to WebODM, set `radiometric-calibration: none`
+  4. `m3m-radcal fix-band-order` if needed to separate bands
 - [ ] Validate temporal consistency: sample roads and bare soil patches across
   all 6 timings. NIR and Red should stay within ±0.02 across dates.
 - [ ] Compute NDVI for all timings (Raster Calculator in QGIS or Python/rasterio)
@@ -16,15 +14,11 @@
 
 - [ ] Calibrate all six timings with the same `--vignette-center` (default `per-band`,
   SPEC §10 item 6). Recalibrate any timing processed before that default.
-- [ ] Rebuild and test the standalone exe on Windows (v0.2.0 was tested on Linux only).
 
 ## Future enhancements (not blocking analysis)
 
-- **Docker WebODM instructions**: add to README so the UInt16 conversion step
-  can be skipped entirely.
-- **Automated panel ROI extraction** (done in v0.2.0; check `_TARGET_TEMPLATE` on more panel sessions): replace manual `extract-panel-roi` clicks
-  with fiducial marker detection (OpenCV). Would eliminate the most tedious
-  manual step in the workflow.
+- **Automatic panel outline**: check `_TARGET_TEMPLATE` on more panel sessions with
+  `scripts/visualize_panel_roi.py`.
 - **Batch processing script**: run all 6 timings in sequence with a single
   invocation, auto-detecting panel captures by altitude.
 
