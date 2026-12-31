@@ -14,6 +14,7 @@ Run through this checklist before uploading a release build.
 - [ ] "Browse" buttons open native folder-picker dialogs
 - [ ] Choose a flight folder: step 1 turns green and shows the number of photos
 - [ ] Choose both panel folders: step 2 says how many photos still need an outline
+- [ ] A folder path too long for its box is shown in full on two or more lines, without scrollbars
 - [ ] Outline the panel: photos with a visible marker are outlined without a window
 - [ ] Outline the panel with "Draw by hand" ticked: a window opens **in front of the app window** for the first photo; click corners, close the shape, press **Enter**; later bands open with the outline in place; `_roi.json` files appear beside the photos
 - [ ] In the app window, the drawing window has the keyboard: for a later band, Enter accepts the outline without clicking first

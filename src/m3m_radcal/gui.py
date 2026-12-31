@@ -52,9 +52,11 @@ from m3m_radcal.vignette import VignetteCenter, apply_vignette_center
 # Sentera ~11% calibrated reflectance panel, used until the user edits it.
 _BUILTIN_PANEL = PanelCertificate(
     panel_serial="Sentera-11pct",
-    calibration_date="2026-04-30",
+    calibration_date="2025-04-30",
     reflectance={"Green": 0.1096, "Red": 0.1081, "RedEdge": 0.1069, "NIR": 0.1049},
 )
+# The date above had the wrong year up to 0.2.0 and was saved with the settings.
+_WRONG_BUILTIN_DATE = "2026-04-30"
 
 _MODES: dict[str, CalibrationMode] = {
     "Panel + sun sensor (recommended)": CalibrationMode.HYBRID,
@@ -600,6 +602,17 @@ def _folder_row(label: str, value: str, hint: str) -> gr.Textbox:
     return box
 
 
+def _panel_date(saved: dict[str, Any]) -> str:
+    """The saved certificate date, unless it is the old wrong default."""
+    value = str(saved.get("panel_date", _BUILTIN_PANEL.calibration_date))
+    untouched = saved.get("panel_serial") == _BUILTIN_PANEL.panel_serial and saved.get(
+        "panel_values"
+    ) == [_BUILTIN_PANEL.reflectance[b] for b in BANDS]
+    if value == _WRONG_BUILTIN_DATE and untouched:
+        return _BUILTIN_PANEL.calibration_date
+    return value
+
+
 def _pick(saved: dict[str, Any], key: str, options: dict[str, Any]) -> str:
     value = saved.get(key)
     return value if value in options else next(iter(options))
@@ -685,7 +698,7 @@ def _build_calibrate_tab(demo: gr.Blocks) -> None:
                     )
                     cal_date = gr.Textbox(
                         label="Certificate date (YYYY-MM-DD)",
-                        value=saved.get("panel_date", _BUILTIN_PANEL.calibration_date),
+                        value=_panel_date(saved),
                     )
                 with gr.Row():
                     reflectance = [
